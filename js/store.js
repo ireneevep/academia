@@ -4,7 +4,7 @@
 import * as E from './engine.js';
 
 const DB = 'academia', STORE = 'kv', KEY = 'state', LS = 'academia-state', BACKUP = 'academia-v4-copia';
-export const SCHEMA = 8;
+export const SCHEMA = 9;
 export const COLORS = ['#ff7a59', '#20a98a', '#6e83f5', '#e2659b', '#9a72f0', '#e8a317', '#4fae5a', '#3aa2d6'];
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const iso = v => (typeof v === 'string' && ISO.test(v) ? v : null);
@@ -15,8 +15,17 @@ export function todayISO(now = new Date()) {
 export const uid = (p = '') => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const clampN = (v, lo, hi, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
 
+export const DEFAULT_SETTINGS = { maxSubjects: 3, factor: 1, pomo: { work: 25, brk: 5 } };
+
 export function emptyState() {
-  return { schema: SCHEMA, createdAt: new Date().toISOString(), week: E.DEFAULT_WEEK.slice(), days: {}, subjects: [], topics: [], mocks: [] };
+  return {
+    schema: SCHEMA, createdAt: new Date().toISOString(), week: E.DEFAULT_WEEK.slice(), days: {}, subjects: [], topics: [], mocks: [],
+    settings: { ...DEFAULT_SETTINGS, pomo: { ...DEFAULT_SETTINGS.pomo } },
+    time: [],      // { id, date, min, sid, what }: tiempo de estudio (cronómetro o registrado a mano)
+    timer: null,   // { mode: 'crono'|'pomo', sid, ctx, startedAt, acc, running }
+    feel: {},      // día → -1 (muy pesado) | 0 (bien) | 1 (me sobró)
+    asked: null    // último día en que se preguntó por la carga
+  };
 }
 
 export function normSubject(x, today = todayISO()) {
@@ -75,7 +84,17 @@ export function migrate(data, today = todayISO()) {
   const s = emptyState();
   if (!data || typeof data !== 'object') return s;
   s.createdAt = data.createdAt || s.createdAt;
-  if ((Number(data.schema) || 0) >= SCHEMA) {
+  if ((Number(data.schema) || 0) >= 8) {
+    const st = data.settings || {};
+    s.settings = {
+      maxSubjects: clampN(st.maxSubjects, 0, 8, DEFAULT_SETTINGS.maxSubjects),
+      factor: Math.min(1, Math.max(0.5, Number(st.factor) || 1)),
+      pomo: { work: clampN(st.pomo?.work, 5, 90, 25), brk: clampN(st.pomo?.brk, 1, 30, 5) }
+    };
+    s.time = (data.time || []).filter(x => x && iso(x.date) && Number(x.min) > 0).map(x => ({ id: x.id || uid('m'), date: x.date, min: clampN(x.min, 1, 960, 1), sid: x.sid || null, what: String(x.what || '').slice(0, 80) }));
+    s.timer = data.timer && Number(data.timer.startedAt) ? { mode: data.timer.mode === 'pomo' ? 'pomo' : 'crono', sid: data.timer.sid || null, ctx: data.timer.ctx || null, startedAt: Number(data.timer.startedAt), acc: Number(data.timer.acc) || 0, running: !!data.timer.running } : null;
+    s.feel = {}; for (const [k, v] of Object.entries(data.feel || {})) if (ISO.test(k) && [-1, 0, 1].includes(Number(v))) s.feel[k] = Number(v);
+    s.asked = iso(data.asked);
     s.week = Array.isArray(data.week) && data.week.length === 7 ? data.week.map(v => clampN(v, 0, 960, 420)) : s.week;
     s.days = {}; for (const [k, v] of Object.entries(data.days || {})) if (ISO.test(k)) s.days[k] = clampN(v, 0, 960, 0);
     s.subjects = (data.subjects || []).filter(x => x && x.id).map(x => normSubject(x, today));
@@ -165,4 +184,59 @@ export function importText(text) {
   const d = JSON.parse(text);
   if (!d || typeof d !== 'object' || !Array.isArray(d.subjects)) throw new Error('No parece una copia de Academia');
   return migrate(d);
+}
+
+/* ---------------------------------------------------- tiempo de estudio */
+export function addTime(s, { date, min, sid = null, what = '' }) {
+  const m = clampN(min, 0, 960, 0); if (!m || !iso(date)) return null;
+  const x = { id: uid('m'), date, min: m, sid, what: String(what).slice(0, 80) };
+  s.time.push(x); return x;
+}
+export function deleteTime(s, id) { s.time = s.time.filter(x => x.id !== id); }
+/** Minutos estudiados por día (incluye el cronómetro en marcha si se pasa `now`). */
+export function minutesByDay(s, now = null, today = null) {
+  const m = new Map();
+  for (const x of s.time) m.set(x.date, (m.get(x.date) || 0) + x.min);
+  if (now != null && today && s.timer) m.set(today, (m.get(today) || 0) + Math.floor(studiedMs(s.timer, now) / 60000));
+  return m;
+}
+
+/* ---------------------------------------------------- cronómetro y pomodoro */
+export function startTimer(s, { mode = 'crono', sid = null, ctx = null }, now) {
+  s.timer = { mode: mode === 'pomo' ? 'pomo' : 'crono', sid, ctx, startedAt: now, acc: 0, running: true };
+  return s.timer;
+}
+export const elapsedMs = (tm, now) => (tm ? tm.acc + (tm.running ? Math.max(0, now - tm.startedAt) : 0) : 0);
+export function pauseTimer(s, now) { const tm = s.timer; if (tm?.running) { tm.acc = elapsedMs(tm, now); tm.running = false; } }
+export function resumeTimer(s, now) { const tm = s.timer; if (tm && !tm.running) { tm.startedAt = now; tm.running = true; } }
+export function stopTimer(s) { s.timer = null; }
+/** Pomodoro: fase actual, número de pomodoro y lo que queda de la fase (en ms). */
+export function pomoInfo(tm, now, pomo = DEFAULT_SETTINGS.pomo) {
+  const w = pomo.work * 60000, b = pomo.brk * 60000, t = elapsedMs(tm, now), cyc = w + b;
+  const n = Math.floor(t / cyc), r = t % cyc;
+  return r < w ? { phase: 'work', n: n + 1, left: w - r } : { phase: 'break', n: n + 1, left: cyc - r };
+}
+/** Tiempo de estudio real: en pomodoro no cuentan los descansos. */
+export function studiedMs(tm, now, pomo = DEFAULT_SETTINGS.pomo) {
+  const t = elapsedMs(tm, now);
+  if (!tm || tm.mode !== 'pomo') return t;
+  const w = pomo.work * 60000, cyc = w + pomo.brk * 60000;
+  return Math.floor(t / cyc) * w + Math.min(t % cyc, w);
+}
+
+/* ---------------------------------------------------- cómo llevas la carga */
+/** Guarda cómo sentiste un día y ajusta el ritmo: «muy pesado» baja un 10 % (hasta el 60 %),
+    «me sobró» sube un 5 % (hasta el 100 % de tus horas). Es una regla sencilla, no un modelo. */
+export function setFeel(s, date, v) {
+  const prev = s.feel[date];
+  s.feel[date] = v;
+  if (prev === v) return;
+  const undo = prev === -1 ? 0.1 : prev === 1 ? -0.05 : 0;
+  const delta = v === -1 ? -0.1 : v === 1 ? 0.05 : 0;
+  s.settings.factor = Math.round(Math.min(1, Math.max(0.6, s.settings.factor + undo + delta)) * 100) / 100;
+}
+export function heavyStreak(s, today) {
+  let n = 0;
+  for (let d = E.toDay(today) - 1; ; d--) { if (s.feel[E.fromDay(d)] === -1) n++; else break; }
+  return n;
 }

@@ -27,7 +27,7 @@ test('fase fija: 3 días de lectura y luego 4 de esquemas, cada esquema después
     assert.ok(e.day >= T + 3 && e.day <= T + 6, 'esquema en los 4 siguientes');
     assert.ok(e.day > l.day);
   }
-  assert.equal(fx.filter(k => k.day === T).length, 3, '8 temas en 3 días: 3, 3, 2');
+  assert.deepEqual([0, 1, 2].map(i => fx.filter(k => k.day === T + i && k.kind === 'lectura').length), [3, 3, 2], '8 temas en 3 días: 3, 3, 2');
   assert.ok(!all(p).some(k => k.kind === 'ejercicios'), 'sin ejercicios si la asignatura no los tiene');
 });
 
@@ -105,7 +105,8 @@ test('un bloque atrasado se recoloca desde hoy, al ritmo del bloque', () => {
   const reads = all(p).filter(k => k.kind === 'lectura');
   assert.equal(reads.length, 7);
   assert.ok(reads.every(k => k.day >= T && k.late));
-  assert.equal(reads.filter(k => k.day === T).length, 3);
+  assert.ok(reads.filter(k => k.day === T).length >= 3, 'al menos al ritmo del bloque');
+  assert.ok(Math.max(...reads.map(k => k.day)) <= T + 2);
 });
 
 test('días de repaso: solo esa asignatura, todos los temas, simulacro el primero', () => {
@@ -138,4 +139,22 @@ test('agrupa las tareas del día por técnica', () => {
   const g = E.groupTasks([{ sid: 'a', kind: 'sesion', tech: 'flashcards', tid: '1', min: 30 }, { sid: 'a', kind: 'sesion', tech: 'flashcards', tid: '2', min: 30 }, { sid: 'a', kind: 'lectura', tech: null, tid: '3', min: 60 }]);
   assert.equal(g.length, 2);
   assert.equal(g[0].tasks.length, 2); assert.equal(g[0].min, 60);
+});
+
+test('varias asignaturas: como mucho N al día, carga pareja y nunca más que tus horas', () => {
+  const s = S.emptyState(); s.settings.maxSubjects = 2;
+  const defs = [['BV', '2027-01-16', 8], ['TM', '2027-01-20', 6], ['GEN', '2027-01-23', 7], ['BQ', '2027-01-28', 10]];
+  for (const [n, ex, k] of defs) { const sj = S.addSubject(s, { name: n, exam: ex }, TODAY); S.addTopics(s, sj.id, Array.from({ length: k }, (_, i) => `T${i + 1}`)); }
+  const p = E.buildPlan(s, TODAY);
+  for (const [d, l] of p.days) {
+    assert.ok(l.reduce((a, k) => a + k.min, 0) <= p.cap(d), `${E.fromDay(d)} dentro de tus horas`);
+    if (!p.warnings.some(w => w.type === 'max-asig' && w.days.includes(d))) assert.ok(new Set(l.map(k => k.sid)).size <= 2, `${E.fromDay(d)}: como mucho 2 asignaturas`);
+  }
+});
+
+test('el ritmo (cómo llevas la carga) reduce las horas que usa el plan', () => {
+  const { s } = world();
+  s.settings.factor = 0.8;
+  const p = E.buildPlan(s, TODAY);
+  assert.equal(p.cap(E.toDay(TODAY)), 336);
 });

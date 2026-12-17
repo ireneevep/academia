@@ -44,3 +44,29 @@ test('límites de los ajustes', () => {
   assert.equal(x.fixed.lectura, 1); assert.equal(x.reviewDays, 14); assert.equal(x.mins.sesion, 5);
   assert.equal(x.fixed.start, '2026-12-17');
 });
+
+test('cronómetro y pomodoro: los descansos no cuentan como estudio', () => {
+  const s = S.emptyState();
+  S.startTimer(s, { mode: 'pomo' }, 0);
+  const min = m => m * 60000;
+  assert.equal(S.pomoInfo(s.timer, min(10)).phase, 'work');
+  assert.equal(S.pomoInfo(s.timer, min(27)).phase, 'break');
+  assert.equal(S.studiedMs(s.timer, min(27)), min(25));
+  assert.equal(S.studiedMs(s.timer, min(40)), min(35));
+  S.pauseTimer(s, min(40));
+  assert.equal(S.elapsedMs(s.timer, min(90)), min(40), 'en pausa no corre');
+  S.resumeTimer(s, min(90));
+  assert.equal(S.elapsedMs(s.timer, min(95)), min(45));
+});
+
+test('tiempo por día y cómo llevas la carga', () => {
+  const s = S.emptyState();
+  S.addTime(s, { date: '2026-12-16', min: 90 }); S.addTime(s, { date: '2026-12-16', min: 30 });
+  assert.equal(S.minutesByDay(s).get('2026-12-16'), 120);
+  S.setFeel(s, '2026-12-16', -1); assert.equal(s.settings.factor, 0.9);
+  S.setFeel(s, '2026-12-16', 0); assert.equal(s.settings.factor, 1, 'cambiar la respuesta deshace el ajuste');
+  S.setFeel(s, '2026-12-15', -1); S.setFeel(s, '2026-12-16', -1);
+  assert.equal(S.heavyStreak(s, '2026-12-17'), 2);
+  const back = S.migrate(JSON.parse(JSON.stringify(s)));
+  assert.equal(back.time.length, 2); assert.equal(back.settings.factor, 0.8);
+});

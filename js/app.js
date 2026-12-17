@@ -3,9 +3,9 @@
 import * as E from './engine.js';
 import * as S from './store.js';
 
-const VERSION = '5.0.0';
+const VERSION = '5.1.0';
 let state, today, plan;
-const ui = { view: 'hoy', sid: null, stack: [], sheet: null, calMonth: null, calDay: null, animate: false };
+const ui = { view: 'hoy', sid: null, stack: [], sheet: null, calMonth: null, calDay: null, calMode: 'plan', heatYear: null, animate: false, lastPhase: null };
 
 /* ------------------------------------------------------------ utilidades */
 const $ = s => document.querySelector(s);
@@ -54,8 +54,10 @@ async function init() {
   document.addEventListener('touchstart', () => {}, { passive: true });
   sheetDrag();
   addEventListener('scroll', () => $('#top').classList.toggle('scrolled', scrollY > 24), { passive: true });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && S.todayISO() !== today) { today = S.todayISO(); render(); } });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (S.todayISO() !== today) { today = S.todayISO(); render(); maybeAskFeel(); } tick(); });
   registerSW();
+  setInterval(tick, 1000); tick();
+  maybeAskFeel();
 }
 
 async function commit(msg) {
@@ -76,7 +78,7 @@ function render() {
   $('#back').hidden = !sub;
   $('#ttl').textContent = sub ? subj(ui.sid).name : cap1(v);
   $('#top').classList.toggle('sub', sub);
-  $('#topAct').innerHTML = sub ? `<button class="pill-btn" data-act="subj-edit">Editar</button>` : '';
+  $('#topAct').innerHTML = sub ? `<button class="pill-btn" data-act="subj-edit">Editar</button>` : (v === 'hoy' || v === 'calendario') && state.subjects.length ? `<button class="icon-btn plus" data-act="log-new" aria-label="Registrar una sesión"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button>` : '';
   document.body.classList.toggle('sub', sub);
   const tabs = [...document.querySelectorAll('.tabs button')];
   tabs.forEach((b, i) => { const on = b.dataset.tab === v || (sub && b.dataset.tab === 'asignaturas'); if (on) { b.setAttribute('aria-current', 'page'); $('#tabs').style.setProperty('--i', i); } else b.removeAttribute('aria-current'); });
@@ -127,7 +129,11 @@ function viewHoy() {
   if (exams.length) html += `<div class="chips exams">${exams.map(s => `<button class="echip" data-act="subj" data-id="${s.id}" style="--c:${esc(s.color)}">${dot(s.color)}${esc(s.name)} <b>${s.exam === today ? 'hoy' : rel(s.exam)}</b></button>`).join('')}</div>`;
   const r = plan.reserved.get(T);
   if (r) html += `<div class="banner" style="--c:${esc(subj(r).color)}"><b>Día de repaso de ${esc(subj(r).name)}</b><span>Hoy solo esta asignatura: todos sus temas, empezando por los que llevas peor.</span></div>`;
-  if (total) html += `<section class="card sum"><div class="sumrow"><span>Hecho <b>${fmtMin(doneMin)}</b> de ${fmtMin(total)}</span><small>${cap ? `tienes ${fmtMin(cap)}` : 'día libre'}</small></div><div class="bar"><i style="width:${Math.min(100, Math.round(doneMin / total * 100))}%"></i></div></section>`;
+  const studied = S.minutesByDay(state, Date.now(), today).get(today) || 0;
+  if (total || studied) html += `<section class="card sum">${total ? `<div class="sumrow"><span>Tareas hechas: <b>${fmtMin(doneMin)}</b> de ${fmtMin(total)}</span><small>${!cap ? 'día libre' : state.settings.factor < 1 ? `ritmo ${Math.round(state.settings.factor * 100)} %` : `tienes ${fmtMin(cap)}`}</small></div><div class="bar"><i style="width:${Math.min(100, Math.round(doneMin / total * 100))}%"></i></div>` : ''}
+    <div class="sumrow studied"><span>⏱ Hoy llevas <b id="studied">${fmtMin(studied)}</b> estudiadas</span>${state.timer ? '' : '<button class="btn tint small" data-act="log-new" data-mode="timer">Cronómetro</button>'}</div></section>`;
+  const streak = S.heavyStreak(state, today);
+  if (streak >= 2) html += `<div class="note calm">💛 Llevas ${streak} días diciendo que la carga es muy pesada. He bajado tu ritmo al ${Math.round(state.settings.factor * 100)} % de tus horas. Si lo necesitas, tómate un día libre: el plan se reajusta solo. <button class="btn small tint" data-act="day-off" data-d="${E.fromDay(T + 1)}">Mañana, día libre</button></div>`;
   if (groups.length) html += bySubject(groups, T);
   else {
     const free = cap === 0;
@@ -135,6 +141,8 @@ function viewHoy() {
   }
   const over = plan.warnings.filter(w => w.type === 'sobrecarga' && w.day <= T + 7);
   if (over.length) html += `<div class="note warn">⚠️ ${over.length === 1 ? 'Un día' : `${over.length} días`} de esta semana tiene${over.length === 1 ? '' : 'n'} más tareas que tiempo (${over.map(w => `${dshort(E.fromDay(w.day))}: ${fmtMin(w.load)} de ${fmtMin(w.cap)}`).join(', ')}). Lo de la fase fija no se mueve solo: dale más días al bloque o más horas a esos días.</div>`;
+  const slip = plan.warnings.filter(w => w.type === 'bloque-largo').map(w => subj(w.sid).name);
+  if (slip.length) html += `<div class="note warn">⚠️ La fase fija de ${esc(slip.join(', '))} no cabe en sus días con tus horas${plan.maxS ? ` y el máximo de ${plan.maxS} asignaturas al día` : ''}: se alarga un poco. Puedes darle más días al bloque o subir el máximo en Ajustes.</div>`;
   if (done.length) html += `<h2 class="sh">Hecho hoy</h2><section class="card list">${done.map(d => `<button class="row" data-act="topic" data-id="${d.tid || ''}"${d.tid ? '' : ' disabled'}>${dot(subj(d.sid).color)}<span class="tl"><b>${esc(d.label)}</b><small>${d.tid ? esc(tName(d.tid)) : esc(subj(d.sid).name)}${d.grade != null ? ` · ${String(d.grade).replace('.', ',')}` : ''}</small></span><span class="res">${d.res ? E.RESULTS[d.res].emoji : '✓'}</span></button>`).join('')}</section>`;
   if (!groups.length && cap > 0) {
     let nd = null; for (let d = T + 1; d <= plan.horizon; d++) if ((plan.days.get(d) || []).length) { nd = d; break; }
@@ -164,6 +172,7 @@ function groupSheet() {
   if (x.type !== 'sesion') {
     const k = x.type, info = E.FIXED_INFO[k];
     return `<h2>${info.emoji} ${info.name}</h2><p class="sub">${esc(s.name)} · ${when} · fase fija</p>
+      ${state.timer ? '' : `<div class="row-btns"><button class="btn tint small" data-act="g-timer">⏱ Cronometrar</button></div>`}
       <div class="list in">${ts.map(t => `<div class="row"><span class="tl"><b>${esc(t.name)}</b>${t.done[k] ? `<small>Hecho ${rel(t.done[k])}</small>` : ''}</span>${t.done[k] ? `<button class="btn small ghost" data-act="fix-undo" data-id="${t.id}" data-k="${k}">Deshacer</button>` : `<button class="btn small" data-act="fix-done" data-id="${t.id}" data-k="${k}">Hecho</button>`}</div>`).join('')}</div>
       <div class="actions"><button class="btn sec wide" data-act="close">Cerrar</button></div>`;
   }
@@ -174,7 +183,7 @@ function groupSheet() {
     <div class="tip">${esc(info.how)}</div>
     <p class="lbl">¿Prefieres otra técnica?</p>
     <div class="chips">${opts.map(k => `<button class="chip${k === tech ? ' on' : ''}" data-act="g-tech" data-k="${k}">${E.TECHS[k].emoji} ${E.TECHS[k].name}</button>`).join('')}</div>
-    ${pending.length ? `<button class="btn tint small claude" data-act="prompt">📋 Copiar prompt para Claude</button>` : ''}
+    <div class="row-btns">${pending.length ? `<button class="btn tint small" data-act="prompt">📋 Prompt para Claude</button>` : ''}${state.timer ? '' : `<button class="btn tint small" data-act="g-timer">⏱ Cronometrar</button>`}</div>
     <p class="lbl">Al terminar cada tema, ¿cómo te ha ido?</p>
     <div class="list in">${ts.map(t => {
       const e = t.log.find(l => l.date === today);
@@ -203,7 +212,9 @@ function viewCal() {
     cells += `<button class="${cls}" data-act="cal-day" data-d="${E.fromDay(d)}"${c ? ` style="--c:${esc(c)}"` : ''}><b>${i + 1}</b>${ex ? '<em>examen</em>' : `<span class="dots">${sids.slice(0, 4).map(id => dot(subj(id).color)).join('')}</span>`}</button>`;
   }
   const prevM = new Date(Date.UTC(y, mo - 2, 1)).toISOString().slice(0, 7), nextM = new Date(Date.UTC(y, mo, 1)).toISOString().slice(0, 7);
-  let html = `<header class="hero"><h1 class="lt">Calendario</h1></header>
+  const seg = `<div class="seg big"><button aria-pressed="${ui.calMode === 'plan'}" data-act="cal-mode" data-k="plan">📅 Plan</button><button aria-pressed="${ui.calMode === 'horas'}" data-act="cal-mode" data-k="horas">🟩 Horas</button></div>`;
+  if (ui.calMode === 'horas') return `<header class="hero"><h1 class="lt">Calendario</h1></header>${seg}` + viewHeat();
+  let html = `<header class="hero"><h1 class="lt">Calendario</h1></header>${seg}
     <section class="card cal"><div class="calh"><button class="icon-btn" data-act="cal-m" data-m="${prevM}" aria-label="Mes anterior"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button><b>${cap1(MONTHS[mo - 1])} ${y}</b><button class="icon-btn" data-act="cal-m" data-m="${nextM}" aria-label="Mes siguiente">${chev}</button></div>
     <div class="wk">${DSHORT.map(d => `<span>${d}</span>`).join('')}</div><div class="grid">${cells}</div></section>`;
   // detalle del día elegido
@@ -339,7 +350,8 @@ function addTopicsSheet() {
 }
 function renderSheet() {
   const k = ui.sheet?.kind;
-  const html = k === 'group' ? groupSheet() : k === 'topic' ? topicSheet() : k === 'subj-new' ? newSubjectSheet() : k === 'subj-edit' ? editSubjectSheet() : k === 'topics-add' ? addTopicsSheet() : '';
+  const html = k === 'group' ? groupSheet() : k === 'topic' ? topicSheet() : k === 'subj-new' ? newSubjectSheet() : k === 'subj-edit' ? editSubjectSheet() : k === 'topics-add' ? addTopicsSheet()
+    : k === 'log' ? logSheet() : k === 'timer' ? timerSheet() : k === 'feel' ? feelSheet() : '';
   openSheet(html);
 }
 let sheetKind = null, sheetTimer = null;
@@ -405,6 +417,151 @@ function sheetDrag() {
   b.addEventListener('touchend', end); b.addEventListener('touchcancel', end);
 }
 
+
+/* ------------------------------------------------------------ registrar una sesión por tu cuenta */
+const shortName = n => { const m = /^(tema\s*\d+)/i.exec(n); return m ? m[1] : n.length > 26 ? n.slice(0, 25) + '…' : n; };
+function newLog(extra = {}) {
+  const sid = extra.sid || (ui.view === 'asignatura' ? ui.sid : null) || state.subjects[0]?.id || null;
+  ui.sheet = { kind: 'log', sid, what: 'sesion', tech: null, tids: [], res: {}, mode: 'done', tmode: 'crono', min: null, date: today, fromTimer: false, note: '', ...extra };
+  renderSheet();
+}
+function logEstimate(x) {
+  const s = S.subjectOf(state, x.sid); if (!s || x.what === 'otra') return 60;
+  const n = Math.max(1, x.tids.length);
+  return x.what === 'sesion' ? E.minOf(s, 'sesion', x.tech || 'recitar') * n : E.minOf(s, x.what) * n;
+}
+function logSheet() {
+  const x = ui.sheet, s = S.subjectOf(state, x.sid);
+  if (x.what === 'ejercicios' && !s?.exercises) x.what = 'sesion';
+  const whats = [['sesion', '🔁', 'Repaso'], ['lectura', '📖', 'Lectura'], ['esquema', '🗂️', 'Esquema'], ...(s?.exercises ? [['ejercicios', '🧮', 'Ejercicios']] : []), ['otra', '✳️', 'Otra cosa']];
+  const techs = s ? [...s.techs, ...(s.exercises ? E.PRACTICE : [])] : E.THEORY;
+  if (x.what === 'sesion' && !techs.includes(x.tech)) x.tech = techs[0];
+  const ts = s ? S.topicsOf(state, s.id) : [];
+  const timer = x.mode === 'timer';
+  let h = `<h2>${x.fromTimer ? 'Guardar la sesión' : 'Registrar una sesión'}</h2><p class="sub">${x.fromTimer ? 'Dime qué has hecho y lo apunto en tu plan y en tus horas.' : 'Algo que no estaba en el plan o que ya has hecho por tu cuenta: el plan se reajusta con ello.'}</p>`;
+  if (!x.fromTimer) h += `<div class="seg big"><button aria-pressed="${timer}" data-act="lg-mode" data-k="timer">⏱ Empezar ahora</button><button aria-pressed="${!timer}" data-act="lg-mode" data-k="done">✅ Ya lo hice</button></div>`;
+  h += `<p class="lbl">Asignatura</p><div class="chips">${state.subjects.map(v => `<button class="chip${v.id === x.sid ? ' on' : ''}" data-act="lg-sid" data-id="${v.id}">${dot(v.color)} ${esc(v.name)}</button>`).join('')}</div>`;
+  h += `<p class="lbl">${timer ? 'Qué vas a hacer' : 'Qué hiciste'}</p><div class="chips">${whats.map(([k, e, n]) => `<button class="chip${k === x.what ? ' on' : ''}" data-act="lg-what" data-k="${k}">${e} ${n}</button>`).join('')}</div>`;
+  if (x.what === 'sesion') h += `<p class="lbl">Técnica</p><div class="chips">${techs.map(k => `<button class="chip${k === x.tech ? ' on' : ''}" data-act="lg-tech" data-k="${k}">${E.TECHS[k].emoji} ${E.TECHS[k].name}</button>`).join('')}</div>`;
+  if (x.what !== 'otra') h += ts.length ? `<p class="lbl">Temas</p><div class="chips">${ts.map(t => `<button class="chip${x.tids.includes(t.id) ? ' on' : ''}" data-act="lg-topic" data-id="${t.id}" title="${esc(t.name)}">${esc(shortName(t.name))}${x.what !== 'sesion' && t.done[x.what] ? ' ✓' : ''}</button>`).join('')}</div>` : '<p class="hint">Esta asignatura aún no tiene temas.</p>';
+  else h += `<label class="field"><span>¿Qué? (opcional)</span><input class="inp" data-sheet="note" value="${esc(x.note)}" placeholder="Boletín, clase, tutoría…"></label>`;
+  if (timer) {
+    const pm = state.settings.pomo;
+    h += `<p class="lbl">Modo</p><div class="seg"><button aria-pressed="${x.tmode === 'crono'}" data-act="lg-tmode" data-k="crono">Cronómetro</button><button aria-pressed="${x.tmode === 'pomo'}" data-act="lg-tmode" data-k="pomo">🍅 Pomodoro ${pm.work}/${pm.brk}</button></div>
+      <div class="actions"><button class="btn sec" data-act="close">Cancelar</button><button class="btn" data-act="lg-start">Empezar</button></div>`;
+    return h;
+  }
+  const min = x.min ?? logEstimate(x);
+  h += `<p class="lbl">Tiempo</p><div class="arow"><span><b>${x.fromTimer ? 'Del cronómetro' : 'Cuánto estuviste'}</b><small>${x.fromTimer ? 'puedes corregirlo' : 'aprox.'}</small></span><div class="stepper"><button data-act="lg-min" data-v="-5" aria-label="Menos">−</button><b>${fmtMin(min)}</b><button data-act="lg-min" data-v="5" aria-label="Más">+</button></div></div>`;
+  if (!x.fromTimer) { const y = E.fromDay(E.toDay(today) - 1); h += `<div class="chips"><button class="chip${x.date === today ? ' on' : ''}" data-act="lg-date" data-d="${today}">Hoy</button><button class="chip${x.date === y ? ' on' : ''}" data-act="lg-date" data-d="${y}">Ayer</button></div>`; }
+  if (x.what === 'sesion' && x.tids.length) h += `<p class="lbl">¿Cómo te fue?</p><div class="list in">${x.tids.map(id => `<div class="row col"><b>${esc(tName(id))}</b><div class="resb">${[3, 2, 1].map(r => `<button class="rb r${r}${x.res[id] === r ? ' on' : ''}" data-act="lg-res" data-id="${id}" data-r="${r}"><span>${E.RESULTS[r].emoji}</span>${E.RESULTS[r].name}</button>`).join('')}</div></div>`).join('')}</div>`;
+  if (['lectura', 'esquema', 'ejercicios'].includes(x.what) && x.tids.length) h += `<p class="hint">Se marcarán como hechos (${E.FIXED_INFO[x.what].name.toLowerCase()}) y el plan dejará de pedírtelos.</p>`;
+  h += `<div class="actions"><button class="btn sec" data-act="close">${x.fromTimer ? 'Luego' : 'Cancelar'}</button><button class="btn" data-act="lg-save">Guardar</button></div>`;
+  return h;
+}
+
+/* ------------------------------------------------------------ cronómetro / pomodoro */
+const clockTxt = ms => { const t = Math.max(0, Math.round(ms / 1000)), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, sec = t % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`; };
+function timerWhat(c) {
+  if (!c) return 'Estudio';
+  if (c.what === 'sesion') return `${E.TECHS[c.tech]?.emoji || '🔁'} ${E.TECHS[c.tech]?.name || 'Repaso'}`;
+  if (E.FIXED_INFO[c.what]) return `${E.FIXED_INFO[c.what].emoji} ${E.FIXED_INFO[c.what].name}`;
+  return c.note || 'Estudio';
+}
+function timerSheet() {
+  const tm = state.timer;
+  if (!tm) return '<h2>Cronómetro</h2><p class="sub">No hay ninguno en marcha.</p>';
+  const s = S.subjectOf(state, tm.sid), c = tm.ctx || {};
+  const topics = (c.tids || []).map(tName).join(' · ');
+  return `<div class="timer"><p class="sub">${s ? `${dot(s.color)} ${esc(s.name)}` : ''}</p><p class="tw">${esc(timerWhat(c))}</p>${topics ? `<p class="sub small">${esc(topics)}</p>` : ''}
+    <p class="tphase" id="tphase">${tm.mode === 'pomo' ? '' : tm.running ? 'En marcha' : 'En pausa'}</p><p class="clock${tm.running ? '' : ' paused'}" id="tclock">0:00</p><p class="sub" id="tsub"></p></div>
+    <div class="actions"><button class="btn sec" data-act="t-pause">${tm.running ? 'Pausar' : 'Reanudar'}</button><button class="btn" data-act="t-finish">Terminar</button><button class="btn ghost danger wide" data-act="t-discard">Descartar</button></div>
+    <p class="hint">Puedes cerrar la app: el tiempo sigue contando y lo verás arriba.</p>`;
+}
+function tick() {
+  if (!state) return;
+  const tm = state.timer, pill = $('#tpill');
+  if (!tm) { pill.hidden = true; ui.lastPhase = null; return; }
+  const now = Date.now();
+  pill.hidden = false; pill.classList.toggle('paused', !tm.running);
+  let txt;
+  if (tm.mode === 'pomo') {
+    const pi = S.pomoInfo(tm, now, state.settings.pomo), ph = pi.phase + pi.n;
+    txt = clockTxt(pi.left);
+    if (ui.lastPhase && ui.lastPhase !== ph && tm.running) { toast(pi.phase === 'work' ? `¡A concentrarse! Pomodoro ${pi.n} 🍅` : `Descanso de ${state.settings.pomo.brk} min ☕`); navigator.vibrate?.(300); }
+    ui.lastPhase = ph;
+    pill.classList.toggle('brk', pi.phase === 'break');
+    const p = $('#tphase'); if (p) p.textContent = tm.running ? (pi.phase === 'work' ? `Concentración · pomodoro ${pi.n}` : 'Descanso') : 'En pausa';
+    const sb = $('#tsub'); if (sb) sb.textContent = `Estudiado: ${fmtMin(S.studiedMs(tm, now, state.settings.pomo) / 60000)}`;
+  } else txt = clockTxt(S.elapsedMs(tm, now));
+  pill.querySelector('b').textContent = txt;
+  const c = $('#tclock'); if (c) c.textContent = txt;
+  const st = $('#studied'); if (st) st.textContent = fmtMin(S.minutesByDay(state, now, today).get(today) || 0);
+}
+
+/* ------------------------------------------------------------ ¿qué tal ayer? */
+function maybeAskFeel() {
+  const y = E.fromDay(E.toDay(today) - 1);
+  if (!state.subjects.length || state.asked === today || state.feel[y] != null || ui.sheet) return;
+  const created = String(state.createdAt || '').slice(0, 10);
+  const had = state.time.some(x => x.date === y) || state.topics.some(t => Object.values(t.done).includes(y) || t.log.some(l => l.date === y));
+  if (!had && created >= y) return;
+  ui.sheet = { kind: 'feel', date: y };
+  renderSheet();
+}
+function feelSheet() {
+  const y = ui.sheet.date;
+  const studied = S.minutesByDay(state).get(y) || 0;
+  return `<h2 class="center">¿Qué tal llevaste ayer?</h2><p class="sub center">${cap1(dlong(y))}${studied ? ` · estudiaste ${fmtMin(studied)}` : ''}</p>
+    <div class="feelb">
+      <button data-act="feel" data-v="-1"><span>😮‍💨</span><b>Muy pesado</b><small>Necesito menos carga</small></button>
+      <button data-act="feel" data-v="0"><span>🙂</span><b>Bien</b><small>Lo voy llevando</small></button>
+      <button data-act="feel" data-v="1"><span>💪</span><b>Me sobró energía</b><small>Puedo con algo más</small></button>
+    </div>
+    <p class="hint center">Con esto ajusto qué parte de tus horas lleno con tareas (ahora, el ${Math.round(state.settings.factor * 100)} %). Un 10 sin quemarte.</p>
+    <div class="actions"><button class="btn ghost wide" data-act="feel-skip">Ahora no</button></div>`;
+}
+
+/* ------------------------------------------------------------ mapa de horas */
+const lvl = m => (!m ? 0 : m < 120 ? 1 : m < 240 ? 2 : m < 360 ? 3 : 4);
+function viewHeat() {
+  const mins = S.minutesByDay(state, Date.now(), today), T = E.toDay(today);
+  const m = ui.calMonth || today.slice(0, 7), [y, mo] = P(m + '-01');
+  const first = E.toDay(`${m}-01`), dim = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  const sel = ui.calDay || today;
+  let cells = '', tot = 0, n = 0, best = 0;
+  for (let i = 0; i < E.weekday(first); i++) cells += '<span></span>';
+  for (let i = 0; i < dim; i++) {
+    const d = first + i, iso = E.fromDay(d), v = mins.get(iso) || 0;
+    tot += v; if (v) n++; best = Math.max(best, v);
+    cells += `<button class="hd l${lvl(v)}${d > T ? ' fut' : ''}${iso === sel ? ' sel' : ''}${d === T ? ' today' : ''}" data-act="heat-day" data-d="${iso}" aria-label="${i + 1}: ${fmtMin(v)}"><b>${i + 1}</b>${v ? `<small>${Math.round(v / 6) / 10}h</small>` : ''}</button>`;
+  }
+  const prevM = new Date(Date.UTC(y, mo - 2, 1)).toISOString().slice(0, 7), nextM = new Date(Date.UTC(y, mo, 1)).toISOString().slice(0, 7);
+  let html = `<section class="card cal"><div class="calh"><button class="icon-btn" data-act="cal-m" data-m="${prevM}" aria-label="Mes anterior"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button><b>${cap1(MONTHS[mo - 1])} ${y}</b><button class="icon-btn" data-act="cal-m" data-m="${nextM}" aria-label="Mes siguiente">${chev}</button></div>
+    <div class="wk">${DSHORT.map(d => `<span>${d}</span>`).join('')}</div><div class="grid">${cells}</div>${legend()}
+    <div class="stats"><span><b>${fmtMin(tot)}</b><small>en el mes</small></span><span><b>${n}</b><small>días estudiados</small></span><span><b>${n ? fmtMin(tot / n) : '—'}</b><small>media por día</small></span></div></section>`;
+  // detalle del día
+  const list = state.time.filter(x => x.date === sel);
+  const live = sel === today && state.timer ? Math.floor(S.studiedMs(state.timer, Date.now(), state.settings.pomo) / 60000) : 0;
+  html += `<h2 class="sh">${cap1(dlong(sel))} <small>${fmtMin((mins.get(sel) || 0))}</small></h2>`;
+  html += list.length || live ? `<section class="card list">${list.map(x => `<div class="row">${x.sid ? dot(subj(x.sid).color) : ''}<span class="tl"><b>${esc(x.what || 'Estudio')}</b><small>${x.sid ? esc(subj(x.sid).name) : ''}</small></span><b class="tmin">${fmtMin(x.min)}</b><button class="icon-btn sm" data-act="time-del" data-id="${x.id}" aria-label="Borrar">×</button></div>`).join('')}${live ? `<div class="row"><span class="tl"><b>⏱ En marcha</b></span><b class="tmin">${fmtMin(live)}</b></div>` : ''}</section>` : '<p class="hint">Sin tiempo registrado ese día.</p>';
+  // año
+  const yy = ui.heatYear || Number(today.slice(0, 4));
+  let ytot = 0, months = '';
+  for (let k = 1; k <= 12; k++) {
+    const f = E.toDay(`${yy}-${String(k).padStart(2, '0')}-01`), dm = new Date(Date.UTC(yy, k, 0)).getUTCDate();
+    let c = '', mt = 0;
+    for (let i = 0; i < E.weekday(f); i++) c += '<i class="e"></i>';
+    for (let i = 0; i < dm; i++) { const v = mins.get(E.fromDay(f + i)) || 0; mt += v; c += `<i class="l${lvl(v)}${f + i > T ? ' fut' : ''}"></i>`; }
+    ytot += mt;
+    months += `<button class="mm" data-act="cal-m" data-m="${yy}-${String(k).padStart(2, '0')}" data-top="1"><span><b>${cap1(MSHORT[k - 1])}</b><small>${mt ? `${Math.round(mt / 60)} h` : ''}</small></span><span class="mg">${c}</span></button>`;
+  }
+  html += `<h2 class="sh">Año ${yy} <small>${fmtMin(ytot)}</small></h2><section class="card year"><div class="calh"><button class="icon-btn" data-act="heat-y" data-y="${yy - 1}" aria-label="Año anterior"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button><b>${yy}</b><button class="icon-btn" data-act="heat-y" data-y="${yy + 1}" aria-label="Año siguiente">${chev}</button></div><div class="months">${months}</div>${legend()}</section>
+    <p class="hint">Cuenta el tiempo del cronómetro y el que apuntas con <b>+</b>. Marcar una tarea como hecha no suma horas: si no usas el cronómetro, apúntalo con <b>+</b>.</p>`;
+  return html;
+}
+const legend = () => `<div class="legend"><small>Menos</small>${[0, 1, 2, 3, 4].map(i => `<i class="l${i}"></i>`).join('')}<small>Más</small><small class="lg-k">0 · &lt;2 · 2–4 · 4–6 · 6+ h</small></div>`;
+
 /* ------------------------------------------------------------ AJUSTES */
 function viewSettings() {
   const week = state.week;
@@ -413,6 +570,15 @@ function viewSettings() {
     <h2 class="sh">Tu tiempo de estudio</h2><section class="card form">${DAYS.map((d, i) => `<div class="arow"><span><b>${cap1(d)}</b></span><div class="stepper"><button data-act="w-step" data-i="${i}" data-v="-30" aria-label="Menos">−</button><b>${week[i] ? fmtMin(week[i]) : 'Libre'}</b><button data-act="w-step" data-i="${i}" data-v="30" aria-label="Más">+</button></div></div>`).join('')}
     <p class="hint">Cuenta solo el tiempo de estudio de verdad (sin descansos largos). Los festivos o días que quedas se cambian tocando el día en el Calendario.</p></section>
     ${offs.length ? `<h2 class="sh">Días cambiados</h2><section class="card list">${offs.map(([d, m]) => `<div class="row"><span class="tl"><b>${cap1(dlong(d))}</b><small>${m ? fmtMin(m) : 'Libre'}</small></span><button class="btn small ghost" data-act="day-reset" data-d="${d}">Quitar</button></div>`).join('')}</section>` : ''}
+    <h2 class="sh">Organización</h2><section class="card form">
+      <div class="arow"><span><b>Asignaturas como mucho al día</b><small>No hace falta tocarlas todas cada día</small></span><div class="stepper"><button data-act="set-max" data-v="-1" aria-label="Menos">−</button><b>${state.settings.maxSubjects || 'Sin límite'}</b><button data-act="set-max" data-v="1" aria-label="Más">+</button></div></div>
+      <div class="arow"><span><b>Ritmo</b><small>Qué parte de tus horas lleno con tareas. Cambia con lo que respondes cada mañana sobre el día anterior</small></span><b class="big-n">${Math.round(state.settings.factor * 100)} %</b></div>
+      ${state.settings.factor < 1 ? '<button class="btn tint small" data-act="factor-reset">Volver al 100 %</button>' : ''}
+      <p class="hint">El plan reparte la carga para que cada día se parezca al siguiente (salvo los días que tú cambias), adelantando un poco algún repaso si un día queda flojo.</p></section>
+    <h2 class="sh">Pomodoro</h2><section class="card form">
+      <div class="arow"><span><b>Concentración</b></span><div class="stepper"><button data-act="set-pomo" data-k="work" data-v="-5" aria-label="Menos">−</button><b>${state.settings.pomo.work} min</b><button data-act="set-pomo" data-k="work" data-v="5" aria-label="Más">+</button></div></div>
+      <div class="arow"><span><b>Descanso</b></span><div class="stepper"><button data-act="set-pomo" data-k="brk" data-v="-1" aria-label="Menos">−</button><b>${state.settings.pomo.brk} min</b><button data-act="set-pomo" data-k="brk" data-v="1" aria-label="Más">+</button></div></div>
+      <p class="hint">En el mapa de horas solo cuentan los minutos de concentración, no los descansos.</p></section>
     <h2 class="sh">Cómo decide el plan</h2><section class="card prose">
       <p><b>Fase fija.</b> Lectura de todos los temas en los días que digas, luego los esquemas y, si hay, los ejercicios. Un tema no pasa al siguiente paso hasta haber hecho el anterior. Si te retrasas, lo pendiente se recoloca en los días que quedan del bloque.</p>
       <p><b>Fase variable.</b> Desde el día siguiente a terminar la fase fija de un tema, ese tema vuelve con sesiones de recuperación activa. La técnica rota (nunca la misma dos veces seguidas) y, si puede, agrupa temas con la misma técnica. Con «me lo sé» el siguiente repaso se aleja (1, 2, 4, 7, 12, 20 días…); con «a medias» se acerca; con «no me lo sé», vuelve mañana.</p>
@@ -499,13 +665,69 @@ function onClick(e) {
     case 'log-del': { const t = S.topicOf(state, id); const i = t.log.findIndex(l => l.date === el.dataset.date && String(l.res) === el.dataset.r && (l.tech || '') === el.dataset.tech); if (i >= 0) S.undoSession(state, id, i); return commit('Borrado'); }
     case 't-up': case 't-down': S.moveTopic(state, id, a === 't-up' ? -1 : 1); return commit();
     case 't-del': if (!confirm('¿Eliminar este tema y su historial?')) return; S.deleteTopic(state, id); closeSheet(); return commit('Tema eliminado');
-    case 'cal-m': ui.calMonth = el.dataset.m; return render();
+    case 'cal-m': ui.calMonth = el.dataset.m; render(); if (el.dataset.top) scrollTo({ top: 0, behavior: 'smooth' }); return;
     case 'cal-day': ui.calDay = el.dataset.d; render(); document.querySelector('.cal + .sh')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return;
     case 'day-step': { const d = el.dataset.d; S.setDay(state, d, Math.max(0, plan.cap(E.toDay(d)) + Number(el.dataset.v))); return commit(); }
     case 'day-off': S.setDay(state, el.dataset.d, 0); return commit('Día libre: el plan se reajusta');
     case 'day-half': { const d = el.dataset.d, base = state.week[E.weekday(E.toDay(d))] || 420; S.setDay(state, d, Math.round(base / 60) * 30); return commit(); }
     case 'day-reset': S.setDay(state, el.dataset.d, null); return commit();
     case 'w-step': S.setWeek(state, Number(el.dataset.i), state.week[Number(el.dataset.i)] + Number(el.dataset.v)); return commit();
+    case 'log-new': if (state.timer) { ui.sheet = { kind: 'timer' }; return renderSheet(); } return newLog(el.dataset.mode ? { mode: el.dataset.mode } : {});
+    case 'lg-mode': ui.sheet.mode = el.dataset.k; return renderSheet();
+    case 'lg-tmode': ui.sheet.tmode = el.dataset.k; return renderSheet();
+    case 'lg-sid': if (ui.sheet.sid !== id) Object.assign(ui.sheet, { sid: id, tids: [], res: {}, tech: null, min: ui.sheet.fromTimer ? ui.sheet.min : null }); return renderSheet();
+    case 'lg-what': Object.assign(ui.sheet, { what: el.dataset.k, res: {}, min: ui.sheet.fromTimer ? ui.sheet.min : null }); return renderSheet();
+    case 'lg-tech': ui.sheet.tech = el.dataset.k; if (!ui.sheet.fromTimer) ui.sheet.min = null; return renderSheet();
+    case 'lg-topic': { const x = ui.sheet; x.tids = x.tids.includes(id) ? x.tids.filter(v => v !== id) : [...x.tids, id]; if (!x.fromTimer) x.min = null; return renderSheet(); }
+    case 'lg-res': ui.sheet.res[id] = Number(el.dataset.r); return renderSheet();
+    case 'lg-min': ui.sheet.min = Math.max(5, Math.min(600, (ui.sheet.min ?? logEstimate(ui.sheet)) + Number(el.dataset.v))); return renderSheet();
+    case 'lg-date': ui.sheet.date = el.dataset.d; return renderSheet();
+    case 'lg-start': {
+      const x = ui.sheet;
+      if (x.what !== 'otra' && !x.tids.length && !confirm('No has elegido ningún tema. ¿Empezar igualmente?')) return;
+      S.startTimer(state, { mode: x.tmode, sid: x.sid, ctx: { what: x.what, tech: x.tech, tids: x.tids, note: x.note } }, Date.now());
+      ui.lastPhase = null; ui.sheet = { kind: 'timer' }; return commit(x.tmode === 'pomo' ? `Pomodoro de ${state.settings.pomo.work} min: ¡a por ello! 🍅` : 'Cronómetro en marcha');
+    }
+    case 'lg-save': {
+      const x = ui.sheet;
+      if (!x.sid) return toast('Elige la asignatura');
+      if (x.what !== 'otra' && !x.tids.length) return toast('Elige al menos un tema');
+      if (x.what === 'sesion' && x.tids.some(t => !x.res[t])) return toast('Dime cómo te fue en cada tema');
+      const min = x.min ?? logEstimate(x);
+      const label = x.what === 'otra' ? (x.note.trim() || 'Estudio') : x.what === 'sesion' ? E.TECHS[x.tech].name : E.FIXED_INFO[x.what].name;
+      S.addTime(state, { date: x.date, min, sid: x.sid, what: label });
+      if (x.what === 'sesion') for (const t of x.tids) S.logSession(state, t, x.tech, x.res[t], x.date);
+      else if (x.what !== 'otra') for (const t of x.tids) S.setFixed(state, t, x.what, x.date);
+      if (x.fromTimer) S.stopTimer(state);
+      closeSheet(); return commit(`Apuntado: ${fmtMin(min)}. El plan se ha reajustado`);
+    }
+    case 'g-timer': {
+      const x = ui.sheet;
+      const tids = x.tids.filter(t => { const tp = S.topicOf(state, t); return tp && (x.type === 'sesion' ? !tp.log.some(l => l.date === today) : !tp.done[x.type]); });
+      const ctx = x.mock ? { what: 'otra', note: 'Simulacro de examen', tids: [] } : { what: x.type, tech: x.tech, tids };
+      S.startTimer(state, { mode: 'crono', sid: x.sid, ctx }, Date.now());
+      ui.sheet = { kind: 'timer' }; return commit('Cronómetro en marcha');
+    }
+    case 'timer-open': ui.sheet = { kind: 'timer' }; return renderSheet();
+    case 't-pause': if (state.timer.running) S.pauseTimer(state, Date.now()); else S.resumeTimer(state, Date.now()); return commit();
+    case 't-finish': {
+      const tm = state.timer, now = Date.now(), c = tm.ctx || {};
+      const min = Math.max(1, Math.round(S.studiedMs(tm, now, state.settings.pomo) / 60000));
+      S.pauseTimer(state, now);
+      ui.sheet = { kind: 'log', sid: tm.sid || state.subjects[0]?.id || null, what: c.what || 'otra', tech: c.tech || null, tids: (c.tids || []).filter(t => S.topicOf(state, t)), res: {}, mode: 'done', tmode: tm.mode, min, date: today, fromTimer: true, note: c.note || '' };
+      return commit();
+    }
+    case 't-discard': if (!confirm('¿Descartar este tiempo sin guardarlo?')) return; S.stopTimer(state); closeSheet(); return commit('Descartado');
+    case 'feel': { const v = Number(el.dataset.v); S.setFeel(state, ui.sheet.date, v); state.asked = today; closeSheet();
+      return commit(v === -1 ? `Entendido: bajo tu ritmo al ${Math.round(state.settings.factor * 100)} % 💛` : v === 1 ? `¡Bien! Ritmo al ${Math.round(state.settings.factor * 100)} %` : 'Genial, seguimos así'); }
+    case 'feel-skip': state.asked = today; closeSheet(); return commit();
+    case 'set-max': state.settings.maxSubjects = Math.max(0, Math.min(8, state.settings.maxSubjects + Number(el.dataset.v))); return commit();
+    case 'set-pomo': { const k = el.dataset.k, lim = k === 'work' ? [5, 90] : [1, 30]; state.settings.pomo[k] = Math.max(lim[0], Math.min(lim[1], state.settings.pomo[k] + Number(el.dataset.v))); return commit(); }
+    case 'factor-reset': state.settings.factor = 1; return commit('Ritmo al 100 %');
+    case 'cal-mode': ui.calMode = el.dataset.k; return render();
+    case 'heat-day': ui.calDay = el.dataset.d; render(); document.querySelector('.cal + .sh')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return;
+    case 'heat-y': ui.heatYear = Number(el.dataset.y); return render();
+    case 'time-del': if (!confirm('¿Borrar este tiempo?')) return; S.deleteTime(state, id); return commit('Borrado');
     case 'export': return download(`academia-${today}.json`, S.exportText(state));
     case 'export-old': return download(`academia-version-anterior.json`, S.oldCopy());
     case 'wipe': if (!confirm('¿Borrar todas tus asignaturas, temas y repasos? No se puede deshacer (exporta antes una copia si quieres).')) return; state = S.emptyState(); ui.stack = []; ui.view = 'hoy'; return commit('Todo borrado');
@@ -527,6 +749,7 @@ async function onChange(e) {
     S.updateSubject(state, s.id, k ? { [g]: { [k]: v } } : { [g]: v }, today);
     return commit(g === 'exam' ? 'Fecha del examen guardada' : null);
   }
+  if (el.dataset.sheet === 'note' && ui.sheet) { ui.sheet.note = el.value; return; }
   if (el.dataset.sheet === 'tname') { S.renameTopic(state, ui.sheet.id, el.value); render(); return S.save(state); }
   if (el.dataset.file === 'import' && el.files?.[0]) {
     try { const next = S.importText(await el.files[0].text()); if (!confirm('¿Sustituir tus datos actuales por los de la copia?')) return; state = next; commit('Copia importada'); }
