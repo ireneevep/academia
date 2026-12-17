@@ -3,9 +3,9 @@
 import * as P from './planner.js';
 
 const DB = 'academia', STORE = 'kv', KEY = 'state', LS = 'academia-state';
-export const SCHEMA = 1;
+export const SCHEMA = 2;
 
-export const SUBJECT_COLORS = ['#5b5bd6', '#2f9e6e', '#d9480f', '#c2255c', '#1c7ed6', '#e8a10c', '#7048e8', '#0c8599', '#868e96'];
+export const SUBJECT_COLORS = ['#ff8a5b', '#4fae9b', '#7a8cf0', '#e2709f', '#9b7ff0', '#e6a019', '#5aaa5f', '#45a6d1', '#a09a8c'];
 
 export function todayISO(now = new Date()) {
   const y = now.getFullYear(), m = String(now.getMonth() + 1).padStart(2, '0'), d = String(now.getDate()).padStart(2, '0');
@@ -14,12 +14,19 @@ export function todayISO(now = new Date()) {
 
 export const uid = (p = '') => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
+export const DEFAULT_APP_SETTINGS = {
+  maxSubjectsPerDay: 3, minBlock: 30, maxShare: 0.6, autoSpeed: false,
+  heat: [3, 5, 8],              // umbrales (h) del calendario de horas
+  dayStart: '09:00',            // hora orientativa de la primera tarea
+  pomo: { work: 25, brk: 5, long: 15, every: 4 }
+};
+
 export function emptyState() {
   return {
     schema: SCHEMA,
     createdAt: new Date().toISOString(),
     onboarded: false,
-    settings: { maxSubjectsPerDay: 3, minBlock: 30, maxShare: 0.6, autoSpeed: false },
+    settings: { ...DEFAULT_APP_SETTINGS },
     subjects: [], exams: [], topics: [],
     availability: { weekly: [4, 4, 4, 4, 4, 3, 3], overrides: {} },
     speeds: [],
@@ -81,6 +88,8 @@ export function migrate(data) {
   if (!data || typeof data !== 'object') return base;
   const s = { ...base, ...data };
   s.settings = { ...base.settings, ...(data.settings || {}) };
+  s.settings.pomo = { ...DEFAULT_APP_SETTINGS.pomo, ...(s.settings.pomo || {}) };
+  if (!Array.isArray(s.settings.heat) || s.settings.heat.length !== 3) s.settings.heat = DEFAULT_APP_SETTINGS.heat.slice();
   s.availability = { ...base.availability, ...(data.availability || {}) };
   s.availability.overrides = s.availability.overrides || {};
   for (const k of ['subjects', 'exams', 'topics', 'speeds', 'assessments', 'sessions', 'pinned', 'log', 'dismissed']) if (!Array.isArray(s[k])) s[k] = [];
@@ -127,9 +136,23 @@ export function engineInput(s, today) {
     examProgress: s.examProgress,
     assessments: s.assessments,
     sessions: s.sessions,
+    events: studyEvents(s),
     pinned,
     usedToday: usedToday(s, today)
   };
+}
+
+/** Sesiones registradas por tema, para la curva del olvido. */
+export function studyEvents(s) {
+  return s.log.filter(l => l.status !== 'skipped' && l.topicId && (l.minutes || 0) >= 5)
+    .map(l => ({ topicId: l.topicId, date: l.date, kind: l.kind === 'free' ? (l.phase === 4 || l.phase === 6 ? 'review' : l.phase ? 'phase' : 'free') : l.kind, phase: l.phase, understanding: l.understanding || null }));
+}
+
+/** Minutos estudiados por día (registro real), para el calendario de horas. */
+export function minutesByDay(s) {
+  const m = new Map();
+  for (const l of s.log) if (l.status !== 'skipped' && l.minutes > 0) m.set(l.date, (m.get(l.date) || 0) + l.minutes);
+  return m;
 }
 
 /** Recalcula el plan y devuelve un resumen de qué ha cambiado. */
@@ -151,23 +174,19 @@ export function diffPlans(a, b) {
 }
 
 /* ----------------------------------------------------------------- tareas */
-function applyProgress(s, task, { minutes, units, score, date }) {
+function applyProgress(s, task, { minutes, units, score, date, perceived }) {
   const prog = (s.progress[task.topicId] = s.progress[task.topicId] || { units: {} });
   prog.units = prog.units || {};
   const topic = topicOf(s, task.topicId);
   if (task.kind === 'phase') {
     const u = Math.max(0, Number(units) || 0);
     prog.units[task.phase] = (Number(prog.units[task.phase]) || 0) + u;
-    if (task.phase === 3 && topic) {
-      const k = Number(topic.initialPhase) || 0;
-      const base = 3 <= k ? topic.amount : 3 === k + 1 ? Number(topic.initialProgress) || 0 : 0;
-      if (base + prog.units[3] >= topic.amount - 1e-6 && !prog.memDone) prog.memDone = date;
-    }
     const exam = examOf(s, task.examId);
+    if (topic && !prog.memDone && seqComplete(topic, exam, prog)) prog.memDone = date; // temario del tema terminado: empiezan los repasos
     if (u > 0 && minutes >= 10) {
       s.sessions.push({
-        id: uid('s'), date, subjectId: exam?.subjectId || null, unit: task.unit || 'pages', phase: task.phase,
-        difficulty: topic?.difficulty || exam?.difficulty || 'media', units: u, minutes
+        id: uid('s'), date, subjectId: exam?.subjectId || null, unit: task.unit || (task.phase >= 5 ? 'exercises' : topic?.unit || 'pages'), phase: task.phase,
+        difficulty: topic?.difficulty || exam?.difficulty || 'media', perceived: perceived || null, units: u, minutes
       });
     }
   } else if (task.kind === 'review') {
@@ -191,8 +210,37 @@ function applyProgress(s, task, { minutes, units, score, date }) {
   }
 }
 
+/** ¿Están hechas todas las fases secuenciales del tema? */
+export function seqComplete(topic, exam, prog) {
+  const { seq, ex } = P.topicPhases(topic, exam);
+  const k = Number(topic.initialPhase) || 0;
+  return seq.every((f, i) => {
+    const A = f >= 5 ? ex : Number(topic.amount) || 0;
+    const base = i + 1 <= k ? A : i + 1 === k + 1 ? Number(topic.initialProgress) || 0 : 0;
+    return base + (Number(prog?.units?.[f]) || 0) >= A - 1e-6;
+  });
+}
+
+/** Valoración al acabar una sesión: dificultad percibida, entendimiento (1–5) y esfuerzo (1–5). */
+function applyRating(s, entry, { perceived, understanding, effort, applyDifficulty }, date) {
+  const topic = entry.topicId ? topicOf(s, entry.topicId) : null;
+  if (perceived) entry.perceived = perceived;
+  if (understanding) entry.understanding = understanding;
+  if (effort) entry.effort = effort;
+  if (topic && understanding) {
+    const id = uid('a');
+    s.assessments.push({ id, topicId: topic.id, examId: entry.examId, kind: 'autoevaluación', date, score: P.UNDERSTAND_SCORE[understanding], weight: 0.5 });
+    entry.assessmentId = id;
+  }
+  if (topic && perceived && applyDifficulty) {
+    const exam = examOf(s, topic.examId);
+    const cur = topic.difficulty || exam?.difficulty || 'media';
+    if (cur !== perceived) { entry.prevDifficulty = topic.difficulty ?? null; entry.difficultyChanged = true; topic.difficulty = perceived; }
+  }
+}
+
 /** status: 'done' | 'partial' | 'skipped' */
-export function finishTask(s, task, status, { minutes, units, score } = {}, today) {
+export function finishTask(s, task, status, { minutes, units, score, perceived, understanding, effort, applyDifficulty } = {}, today) {
   const date = today;
   const planned = task.minutes;
   const actual = status === 'skipped' ? 0 : Math.max(0, Math.round(Number(minutes ?? planned)));
@@ -203,22 +251,71 @@ export function finishTask(s, task, status, { minutes, units, score } = {}, toda
   }
   if (status !== 'skipped') {
     const partialKind = status === 'partial' && task.kind !== 'phase';
-    applyProgress(s, partialKind ? { ...task, finishes: false, whole: false } : task, { minutes: actual, units: task.kind === 'phase' ? doneUnits : (status === 'done' ? 1 : 0), score, date });
+    applyProgress(s, partialKind ? { ...task, finishes: false, whole: false } : task, { minutes: actual, units: task.kind === 'phase' ? doneUnits : (status === 'done' ? 1 : 0), score, date, perceived });
   }
-  s.log.push({
+  const entry = {
     id: uid('l'), taskId: task.id, date, status, examId: task.examId, subjectId: task.subjectId, topicId: task.topicId,
-    kind: task.kind, phase: task.phase, activity: task.activity, objective: task.objective, topic: task.topic, subject: task.subject, color: task.color,
+    kind: task.kind, phase: task.phase, unit: task.unit, activity: task.activity, objective: task.objective, topic: task.topic, subject: task.subject, color: task.color,
     plannedMinutes: date === task.date ? planned : 0, minutes: actual, units: doneUnits, score: score ?? null
-  });
+  };
+  if (status !== 'skipped') applyRating(s, entry, { perceived, understanding, effort, applyDifficulty }, date);
+  s.log.push(entry);
   s.pinned = s.pinned.filter(p => p.id !== task.id);
   if (s.timer?.task?.id === task.id) s.timer = null;
 }
 
-export function undoLog(s, logId) {
-  // deshacer solo lo último de hoy y sin efectos encadenados: se reconstruye el progreso desde el registro
-  const i = s.log.findIndex(l => l.id === logId);
-  if (i < 0) return false;
-  s.log.splice(i, 1);
+/** Sesión libre (cronómetro o pomodoro sin tarea de la agenda). Si se indica tema y fase,
+ *  cuenta como avance de ese tema y la agenda se recalcula con lo que queda. */
+export function logFreeSession(s, { examId = null, topicId = null, phase = null, minutes, units = null, perceived, understanding, effort, applyDifficulty, note = '' }, today) {
+  const exam = examId ? examOf(s, examId) : topicId ? examOf(s, topicOf(s, topicId)?.examId) : null;
+  const topic = topicId ? topicOf(s, topicId) : null;
+  const subj = exam ? subjectOf(s, exam.subjectId) : null;
+  const m = Math.max(0, Math.round(Number(minutes) || 0));
+  phase = phase ? Number(phase) : null;
+  let u = null;
+  if (topic && phase && P.SEQ_PHASES.includes(phase)) {
+    u = Math.max(0, Number(units) || 0);
+    applyProgress(s, { kind: 'phase', phase, topicId, examId: exam?.id, unit: phase >= 5 ? 'exercises' : topic.unit }, { minutes: m, units: u, date: today, perceived });
+  } else if (topic && (phase === 4 || phase === 6)) {
+    applyProgress(s, { kind: 'review', topicId, examId: exam?.id, finishes: true }, { minutes: m, units: 1, date: today });
+  }
+  const entry = {
+    id: uid('l'), taskId: null, date: today, status: 'done', examId: exam?.id || null, subjectId: exam?.subjectId || null, topicId,
+    kind: 'free', phase, unit: phase >= 5 ? 'exercises' : topic?.unit || null,
+    activity: phase ? P.PHASE_NAMES[phase] : 'Sesión libre', objective: note || (topic ? topic.name : 'Estudio sin tarea'), topic: topic?.name || null,
+    subject: subj?.name || 'Estudio', color: subj?.color || '#e6a019',
+    plannedMinutes: m, minutes: m, units: u, score: null
+  };
+  applyRating(s, entry, { perceived, understanding, effort, applyDifficulty }, today);
+  s.log.push(entry);
+  s.timer = null;
+  return entry;
+}
+
+/** Deshace el último registro y revierte su efecto en el progreso. */
+export function undoLast(s, logId) {
+  const l = s.log[s.log.length - 1];
+  if (!l || l.id !== logId) return false;
+  if (l.status !== 'skipped') {
+    const pr = s.progress[l.topicId];
+    const asPhase = (l.kind === 'phase' || (l.kind === 'free' && P.SEQ_PHASES.includes(l.phase))) && l.units != null;
+    const asReview = l.kind === 'review' || (l.kind === 'free' && (l.phase === 4 || l.phase === 6));
+    if (asPhase && pr?.units) {
+      pr.units[l.phase] = Math.max(0, (pr.units[l.phase] || 0) - (l.units || 0));
+      const t = topicOf(s, l.topicId);
+      if (pr.memDone && t && !seqComplete(t, examOf(s, t.examId), pr)) pr.memDone = null;
+      const si = s.sessions.map(x => x.date === l.date && x.phase === l.phase && Math.abs(x.units - (l.units || 0)) < 1e-6).lastIndexOf(true);
+      if (si >= 0) s.sessions.splice(si, 1);
+    } else if (asReview && pr) {
+      if ((l.status === 'done') && (pr.reviewsDone || 0) > 0 && pr.lastReview === l.date) pr.reviewsDone--; else pr.reviewPartial = Math.max(0, (pr.reviewPartial || 0) - l.minutes);
+      if (l.score != null) { const ai = s.assessments.map(a => a.topicId === l.topicId && a.date === l.date && a.kind === 'test').lastIndexOf(true); if (ai >= 0) s.assessments.splice(ai, 1); }
+    } else if (l.kind === 'directed' && pr) pr.directedDone = Math.max(0, (pr.directedDone || 0) - l.minutes);
+    else if (l.kind === 'sim') { const ep = s.examProgress[l.examId]; if (ep) ep.simsDone = Math.max(0, (ep.simsDone || 0) - 1); if (l.score != null) s.assessments = s.assessments.filter(a => !(a.examId === l.examId && a.date === l.date && a.kind === 'simulacro')); }
+    else if (l.kind === 'errors') { const ep = s.examProgress[l.examId]; if (ep) ep.errorsDone = Math.max(0, (ep.errorsDone || 0) - 1); }
+    if (l.assessmentId) s.assessments = s.assessments.filter(a => a.id !== l.assessmentId);
+    if (l.difficultyChanged) { const t = topicOf(s, l.topicId); if (t) t.difficulty = l.prevDifficulty; }
+  }
+  s.log.pop();
   return true;
 }
 
@@ -233,8 +330,36 @@ export function pinTask(s, task, date, minutes) {
 
 export function unpinTask(s, taskId) { s.pinned = s.pinned.filter(p => p.id !== taskId); }
 
-export function startTimer(s, task) {
-  s.timer = { task: { ...task }, startedAt: Date.now(), accumulated: 0, running: true };
+/** mode: 'stopwatch' | 'pomodoro'. Con task, la sesión es de una tarea de la agenda; con free, libre. */
+export function startTimer(s, task, { mode = 'stopwatch', free = null } = {}) {
+  s.timer = { task: task ? { ...task } : null, free, mode, pomo: { ...s.settings.pomo }, startedAt: Date.now(), accumulated: 0, running: true };
+}
+/** Estado del pomodoro: bloque actual, tiempo que le queda y minutos de estudio (sin descansos). */
+export function pomoInfo(t, now = Date.now()) {
+  const el = timerElapsed(t, now);
+  const c = t.pomo || DEFAULT_APP_SETTINGS.pomo;
+  const W = Math.max(1, c.work) * 60000;
+  let acc = 0, study = 0, n = 0;
+  for (let guard = 0; guard < 1000; guard++) {
+    if (el < acc + W) return { phase: 'work', n: n + 1, left: acc + W - el, len: W, study: study + el - acc };
+    acc += W; study += W; n++;
+    const long = c.every > 0 && n % c.every === 0;
+    const B = Math.max(0, long ? c.long : c.brk) * 60000;
+    if (el < acc + B) return { phase: 'break', n, long, left: acc + B - el, len: B, study };
+    acc += B;
+  }
+  return { phase: 'work', n, left: 0, len: W, study };
+}
+/** Minutos de estudio de la sesión (en pomodoro no cuentan los descansos). */
+export function timerStudyMinutes(t, now = Date.now()) {
+  if (!t) return 0;
+  const ms = t.mode === 'pomodoro' ? pomoInfo(t, now).study : timerElapsed(t, now);
+  return Math.max(1, Math.round(ms / 60000));
+}
+export function skipBreak(s) {
+  const t = s.timer; if (!t || t.mode !== 'pomodoro') return;
+  const p = pomoInfo(t);
+  if (p.phase === 'break') t.accumulated += p.left;
 }
 export function timerElapsed(t, now = Date.now()) {
   if (!t) return 0;

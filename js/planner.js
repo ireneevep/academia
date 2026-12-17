@@ -3,7 +3,7 @@
    Recibe los datos y la fecha «hoy» y devuelve estimaciones, viabilidad y agenda.
    Los mismos datos producen siempre la misma agenda. */
 
-export const ENGINE_VERSION = '1.0.0';
+export const ENGINE_VERSION = '2.0.0';
 
 /* ------------------------------------------------------------------ fechas */
 const MS_DAY = 86400000;
@@ -13,7 +13,12 @@ export const weekday = n => (new Date(n * MS_DAY).getUTCDay() + 6) % 7; // 0 = l
 export const addDays = (iso, k) => fromDay(toDay(iso) + k);
 
 /* ------------------------------------------------------------- constantes */
-export const PHASE_NAMES = { 1: 'Comprensión', 2: 'Esquemas', 3: 'Memorización', 4: 'Consolidación' };
+export const PHASE_NAMES = { 1: 'Comprensión', 2: 'Esquemas', 3: 'Memorización', 4: 'Repasos de teoría', 5: 'Ejercicios prácticos', 6: 'Repasar ejercicios' };
+/** Fases secuenciales (una tras otra, en este orden) y fases de repaso espaciado. */
+export const SEQ_PHASES = [1, 2, 3, 5];
+export const REVIEW_PHASES = [4, 6];
+export const PHASE_ORDER = [1, 2, 3, 5, 4, 6];
+export const DEFAULT_PHASES = [1, 2, 3, 4];
 export const DIFFS = ['facil', 'media', 'dificil'];
 export const DIFF_LABEL = { facil: 'fácil', media: 'media', dificil: 'difícil' };
 export const LEVEL_LABEL = { baja: 'baja', media: 'media', alta: 'alta' };
@@ -32,7 +37,9 @@ export const DEFAULT_SPEEDS = {
     1: { facil: 4, media: 2.4, dificil: 1.5 },
     2: { facil: 16, media: 9.6, dificil: 6 },
     3: { facil: 10, media: 6, dificil: 3.75 },
-    4: { facil: 16, media: 9.6, dificil: 6 }
+    4: { facil: 16, media: 9.6, dificil: 6 },
+    5: { facil: 4, media: 2.4, dificil: 1.5 },   // ejercicios prácticos: 15 / 25 / 40 min cada uno
+    6: { facil: 12, media: 8, dificil: 5 }       // repasar ejercicios ya hechos: rehacer los clave y revisar el resto (5–12 min cada uno)
   }
 };
 
@@ -102,13 +109,13 @@ export function examFactors(exam) {
 /* ------------------------------------------------------------ velocidades */
 export function speedFor(input, subjectId, unit, phase, diff) {
   const list = input.speeds || [];
-  const u = unit === 'exercises' ? 'exercises' : 'pages';
+  const u = phase >= 5 || unit === 'exercises' ? 'exercises' : 'pages';
   const hit = s => s.unit === u && Number(s.phase) === phase && s.difficulty === diff && s.value > 0;
   const own = list.find(s => s.subjectId === subjectId && hit(s));
   if (own) return { value: own.value, source: own.source || 'manual' };
   const glob = list.find(s => !s.subjectId && hit(s));
   if (glob) return { value: glob.value, source: glob.source || 'manual' };
-  return { value: DEFAULT_SPEEDS[u][phase][diff], source: 'default' };
+  return { value: (DEFAULT_SPEEDS[u][phase] || DEFAULT_SPEEDS[u][1])[diff] || 1, source: 'default' };
 }
 
 /* --------------------------------------------------------------- dominio */
@@ -117,8 +124,8 @@ export function masteryOf(assessments, topicId) {
     .sort((a, b) => byNum(a.date, b.date) || cmpId(a.id, b.id));
   if (!list.length) return { mastery: 0, count: 0, high: false };
   let m = clamp(list[0].score, 0, 1);
-  for (let i = 1; i < list.length; i++) m = 0.6 * clamp(list[i].score, 0, 1) + 0.4 * m;
-  const last2 = list.slice(-2);
+  for (let i = 1; i < list.length; i++) { const a = 0.6 * clamp(list[i].weight ?? 1, 0, 1); m = a * clamp(list[i].score, 0, 1) + (1 - a) * m; }
+  const last2 = list.filter(a => (a.weight ?? 1) >= 1).slice(-2);
   const high = last2.length === 2 && last2.every(a => a.score >= 0.9);
   return { mastery: m, count: list.length, high };
 }
@@ -132,11 +139,88 @@ export function topicPriority(topic, exam, mastery) {
 
 export const priorityLabel = P => (P >= 1.4 ? 'alta' : P >= 1.05 ? 'media' : 'baja');
 
+/* ------------------------------------------------------- fases del tema */
+/** Número de ejercicios prácticos del tema (fases 5 y 6). */
+export const exerciseCount = t => Math.max(0, Number(t.exercises) || 0);
+
+/** Fases que se hacen en un tema: las suyas o, si no tiene, las de su examen (asignatura).
+ *  Devuelve las secuenciales (en orden) y qué repasos espaciados lleva. */
+export function topicPhases(t, exam) {
+  const pick = a => (Array.isArray(a) && a.length ? a : null);
+  let list = (pick(t?.phases) || pick(exam?.phases) || DEFAULT_PHASES).map(Number).filter(f => f >= 1 && f <= 6);
+  const ex = exerciseCount(t || {});
+  if (!(ex > 0)) list = list.filter(f => f !== 5 && f !== 6);
+  const has = new Set(list);
+  return { all: PHASE_ORDER.filter(f => has.has(f)), seq: SEQ_PHASES.filter(f => has.has(f)), rev4: has.has(4), rev6: has.has(6), ex };
+}
+
+/* ------------------------------------------------------- curva del olvido */
+/** Curva del olvido con la forma de potencia de FSRS v4: R(t) = 1 / (1 + t / (9·S)),
+ *  donde S (estabilidad) son los días que tarda la retención en bajar al 90 %. S crece con cada
+ *  sesión espaciada (más cuanto más se había olvidado: efecto del espaciado) y depende de la
+ *  dificultad, la extensión, tu entendimiento y tus tests. Las constantes son heurísticas, NO están
+ *  ajustadas con tus datos ni validadas: sirven para ordenar qué repasar, no para dar un % exacto. */
+export const RETENTION = { S0: 1.5, gain: 3, reviewAt: 0.7, maxS: 365 };
+const forget = (t, S) => 1 / (1 + t / (9 * S));
+const daysTo = (R, S) => 9 * S * (1 / R - 1);
+const DIFF_S = { facil: 1.3, media: 1, dificil: 0.75 };
+const KIND_GAIN = { 1: 0.6, 2: 0.7, 3: 1, 4: 1, 5: 0.8, 6: 1, directed: 0.9, sim: 0.7, errors: 0.6, test: 1, free: 0.8 };
+const understandF = u => (u >= 1 && u <= 5 ? 0.6 + 0.2 * (u - 1) : 1);
+const extensionF = (amount, ex) => 1 / (1 + 0.15 * Math.log(1 + Math.max(0, amount + 2 * ex) / 15));
+/** Autoevaluación de entendimiento (1–5) → puntuación equivalente para el dominio. */
+export const UNDERSTAND_SCORE = { 1: 0.3, 2: 0.5, 3: 0.7, 4: 0.85, 5: 0.95 };
+
+/** events: [{topicId, date, kind, phase, understanding}] (sesiones registradas). */
+export function topicRetention(topic, exam, events, assessments, todayDay) {
+  const diff = topic.difficulty || exam?.difficulty || 'media';
+  const Df = DIFF_S[diff] || 1;
+  const evs = (events || []).filter(e => e.topicId === topic.id && e.date).map(e => ({ ...e, d: toDay(e.date) }));
+  const tests = (assessments || []).filter(a => a.topicId === topic.id && a.score != null && (a.weight ?? 1) >= 1)
+    .map(a => ({ d: toDay(a.date), kind: 'test', score: a.score }));
+  const all = [...evs, ...tests].filter(e => e.d <= todayDay)
+    .sort((a, b) => a.d - b.d || (a.kind === 'test') - (b.kind === 'test'));
+  if (!all.length) return null;
+  const ext = extensionF(Number(topic.amount) || 0, exerciseCount(topic));
+  let S = null, last = null;
+  const segs = [];
+  const us = [];
+  for (const e of all) {
+    const u = understandF(e.understanding);
+    if (e.understanding) us.push(e.understanding);
+    if (S == null) { S = RETENTION.S0 * Df * ext * u; last = e.d; segs.push({ d: e.d, S, R: null, kind: e.kind }); continue; }
+    const t = e.d - last;
+    const R = forget(t, S);
+    if (e.kind === 'test' && t > 0) { const Sobs = t / (9 * (1 / clamp(e.score, 0.05, 0.98) - 1)); S = Math.sqrt(S * Sobs); }
+    const key = e.kind === 'phase' ? e.phase : e.kind === 'review' ? (e.phase === 6 ? 6 : 4) : e.kind;
+    const g = KIND_GAIN[key] ?? 0.8;
+    S = Math.min(RETENTION.maxS, S * (1 + RETENTION.gain * g * u * Df * Math.pow(1 - R, 0.8)));
+    last = e.d;
+    segs.push({ d: e.d, S, R, kind: e.kind });
+  }
+  const days = todayDay - last;
+  const R = forget(days, S);
+  const recent = us.slice(-3);
+  return {
+    S, last: fromDay(last), days, R, segs,
+    first: fromDay(all[0].d), sessions: evs.length,
+    nextDue: fromDay(last + Math.max(1, Math.ceil(daysTo(RETENTION.reviewAt, S)))),
+    understanding: recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : null
+  };
+}
+
+/** Retención en el día d según el modelo ya calculado (para dibujar la curva). */
+export function retentionAt(ret, d) {
+  if (!ret) return null;
+  let seg = null;
+  for (const s of ret.segs) { if (s.d <= d) seg = s; else break; }
+  if (!seg) return null;
+  return forget(d - seg.d, seg.S);
+}
+
 /* ---------------------------------------------------------- estimaciones */
-function doneUnits(topic, prog, f) {
-  const k = clamp(Number(topic.initialPhase) || 0, 0, 4);
-  const amount = Number(topic.amount) || 0;
-  let base = f <= k ? amount : f === k + 1 ? Number(topic.initialProgress) || 0 : 0;
+function doneUnits(topic, prog, f, pos, amount) {
+  const k = Math.max(0, Number(topic.initialPhase) || 0);
+  let base = pos <= k ? amount : pos === k + 1 ? Number(topic.initialProgress) || 0 : 0;
   return clamp(base + (Number(prog?.units?.[f]) || 0), 0, amount);
 }
 
@@ -146,6 +230,7 @@ export function estimateExam(input, exam, opts = {}) {
   const fx = examFactors(exam);
   const progress = input.progress || {};
   const eprog = (input.examProgress || {})[exam.id] || {};
+  const T = input.today ? toDay(input.today) : 0;
   const topics = (input.topics || []).filter(t => t.examId === exam.id)
     .sort((a, b) => byNum(a.position ?? 0, b.position ?? 0) || cmpId(a.id, b.id));
   const minDepth = opts.minDepthLow || exam.minDepthLow;
@@ -156,35 +241,47 @@ export function estimateExam(input, exam, opts = {}) {
     const imp = IMPORTANCE[impKey] || IMPORTANCE.media;
     const unit = t.unit === 'exercises' ? 'exercises' : 'pages';
     const amount = Math.max(0, Number(t.amount) || 0);
-    const sp = [null, 1, 2, 3, 4].map(f => (f ? speedFor(input, exam.subjectId, unit, f, diff) : null));
+    const tp = topicPhases(t, exam);
+    const ex = tp.ex;
+    const unitOf = f => (f >= 5 ? 'exercises' : unit);
+    const amountOf = f => (f >= 5 ? ex : amount);
+    const sp = [null, 1, 2, 3, 4, 5, 6].map(f => (f ? speedFor(input, exam.subjectId, unitOf(f), f, diff) : null));
     const v = sp.map(s => (s ? s.value : 0));
     const low = minDepth && impKey === 'baja';
     const mEff = low ? 1 : g.m + (diff === 'dificil' ? 0.5 : 0);
-    const nTot = low ? 1 : Math.max(1, g.n + imp.extra);
     const mast = masteryOf(input.assessments, t.id);
-    const P = topicPriority(t, exam, mast);
-    const done = [0, 1, 2, 3].map(f => (f ? doneUnits(t, prog, f) : 0));
-    const pend = [0, 1, 2, 3].map(f => (f ? Math.max(0, amount - done[f]) : 0));
-    const k = [0, 1, fx.k2, fx.k3 * mEff * imp.w];
-    const phases = [1, 2, 3].map(f => ({
-      phase: f,
-      unitsDone: done[f],
-      units: pend[f],
-      speed: v[f],
-      speedSource: sp[f].source,
-      factor: k[f],
-      minutes: pend[f] > EPS ? Math.max(1, Math.round(pend[f] / v[f] * k[f] * 60)) : 0
-    }));
-    const initialReviews = (Number(t.initialPhase) || 0) >= 4 ? nTot : 0;
+    const ret = input.events ? topicRetention(t, exam, input.events, input.assessments, T) : null;
+    let P = topicPriority(t, exam, mast);
+    if (ret) P *= 1 + 0.4 * (1 - ret.R); // lo más olvidado gana prioridad
+    const k = { 1: 1, 2: fx.k2, 3: fx.k3 * mEff * imp.w, 5: 1 };
+    const phases = tp.seq.map((f, i) => {
+      const A = amountOf(f);
+      const done = doneUnits(t, prog, f, i + 1, A);
+      const pend = Math.max(0, A - done);
+      return {
+        phase: f, unit: unitOf(f), amount: A,
+        unitsDone: done, units: pend, speed: v[f], speedSource: sp[f].source, factor: k[f],
+        minutes: pend > EPS ? Math.max(1, Math.round(pend / v[f] * k[f] * 60)) : 0
+      };
+    });
+    // repasos espaciados: teoría (4) y/o ejercicios (6)
+    const rev4 = tp.rev4 && amount > 0 ? amount / v[4] * imp.w * 60 : 0;
+    const rev6 = tp.rev6 && ex > 0 ? ex / v[6] * imp.w * 60 : 0;
+    const hasRev = rev4 + rev6 > 0;
+    const nTot = !hasRev ? 0 : low ? 1 : Math.max(1, g.n + imp.extra);
+    const reviewEach = hasRev ? Math.max(1, Math.round(rev4 + rev6)) : 0;
+    const initialReviews = (Number(t.initialPhase) || 0) > tp.seq.length ? nTot : 0;
     const reviewsDone = Math.min(nTot, initialReviews + (Number(prog.reviewsDone) || 0));
     const lowMastery = mast.count > 0 && mast.mastery < g.minMastery;
-    const extraReview = lowMastery && !prog.extraDone ? 1 : 0;
+    const extraReview = hasRev && lowMastery && !prog.extraDone ? 1 : 0;
     const reviewsLeft = Math.max(0, nTot - reviewsDone) + extraReview;
-    const reviewEach = amount > 0 ? Math.max(1, Math.round(amount / v[4] * imp.w * 60)) : 0;
-    const directedBase = amount > 0 ? 0.5 * amount / v[4] * 60 : 0;
+    const theoryOn = amount > 0 && tp.all.some(f => f <= 4);
+    const exOn = ex > 0 && tp.all.some(f => f >= 5);
+    const directedBase = (theoryOn ? 0.5 * amount / v[4] * 60 : 0) + (exOn ? 0.5 * ex / v[6] * 60 : 0);
     return {
-      topic: t, id: t.id, name: t.name, unit, amount, diff, importance: impKey, P, mastery: mast,
-      mEff, nTot, phases, reviewsDone, reviewsLeft, reviewEach, extraReview, lowMastery,
+      topic: t, id: t.id, name: t.name, unit, amount, ex, diff, importance: impKey, P, mastery: mast, ret,
+      mEff, nTot, phases, seq: tp.seq, rev4: rev4 > 0, rev6: rev6 > 0, revShare4: hasRev ? rev4 / (rev4 + rev6) : 0,
+      reviewsDone, reviewsLeft, reviewEach, extraReview, lowMastery,
       directedBase, directedDone: Number(prog.directedDone) || 0, speeds: v,
       memDone: prog.memDone || null, lastReview: prog.lastReview || null
     };
@@ -202,19 +299,20 @@ export function estimateExam(input, exam, opts = {}) {
   const hsimMin = Math.round(fx.hsim * 60);
   const errMin = (input.settings?.errorMinutes) ?? DEFAULT_SETTINGS.errorMinutes;
   const sum = f => rows.reduce((s, r) => s + f(r), 0);
-  const byPhase = {
-    1: sum(r => r.phases[0].minutes),
-    2: sum(r => r.phases[1].minutes),
-    3: sum(r => r.phases[2].minutes),
-    4: sum(r => r.reviewsLeft * r.reviewEach)
-  };
+  const phMin = (r, f) => r.phases.find(p => p.phase === f)?.minutes || 0;
+  for (const r of rows) {
+    const tot = r.reviewsLeft * r.reviewEach;
+    r.rev4Min = Math.round(tot * r.revShare4);
+    r.rev6Min = tot - r.rev4Min;
+  }
+  const byPhase = { 1: sum(r => phMin(r, 1)), 2: sum(r => phMin(r, 2)), 3: sum(r => phMin(r, 3)), 5: sum(r => phMin(r, 5)), 4: sum(r => r.rev4Min), 6: sum(r => r.rev6Min) };
   const finalMin = simsLeft * hsimMin + errorsLeft * errMin + sum(r => r.directedMin);
-  const work = byPhase[1] + byPhase[2] + byPhase[3] + byPhase[4] + finalMin;
+  const seqMin = byPhase[1] + byPhase[2] + byPhase[3] + byPhase[5];
+  const work = seqMin + byPhase[4] + byPhase[6] + finalMin;
   const margin = Math.round(work * g.beta);
   return {
     exam, examId: exam.id, g, fx, rows, byPhase, simsLeft, errorsLeft, hsimMin, errMin,
-    finalMin, work, margin, total: work + margin,
-    w13: byPhase[1] + byPhase[2] + byPhase[3]
+    finalMin, work, margin, total: work + margin, w13: seqMin
   };
 }
 
@@ -279,13 +377,15 @@ function buildState(ctx) {
   const exs = ctx.exams.map((exam, ei) => {
     const est = estimateExam(input, exam);
     const E = toDay(exam.date);
-    const R = clamp(Math.round(Number(exam.finalReviewDays ?? 5)), 0, 30);
+    const S0 = exam.startDate ? clamp(toDay(exam.startDate), T, E - 1) : T; // no se estudia antes del día de inicio
+    let R = clamp(Math.round(Number(exam.finalReviewDays ?? 5)), 0, 30);
+    if (exam.finishDate) R = clamp(E - 1 - toDay(exam.finishDate), 0, E - S0 - 1); // tras ese día, solo repasos
     const P = E - R;
     const Wst = E - Math.max(R, 1);
     const subj = ctx.subjects.get(exam.subjectId);
     const x = {
-      ei, exam, est, E, R, P, Wst,
-      dirHard: Math.max(T, Wst - Math.max(R, 1)),
+      ei, exam, est, E, R, P, Wst, S0,
+      dirHard: Math.max(S0, Wst - Math.min(Math.max(R, 1), 10)),
       subjectId: exam.subjectId || exam.id,
       subjectName: subj?.name || exam.name || 'Examen',
       color: subj?.color || '#7c6cf0',
@@ -305,27 +405,28 @@ function buildState(ctx) {
     x.topics = est.rows.map((r, idx) => ({
       r, idx, id: r.id,
       advanced: order.indexOf(idx) < idx,
-      ph: r.phases.map(p => ({ phase: p.phase, rem: p.minutes, total: p.minutes, u0: p.unitsDone, U: p.units, doneDay: p.minutes === 0 ? -Infinity : null, firstDay: null })),
+      ph: r.phases.map(p => ({ phase: p.phase, unit: p.unit, factor: p.factor, rem: p.minutes, total: p.minutes, u0: p.unitsDone, U: p.units, doneDay: p.minutes === 0 ? -Infinity : null, firstDay: null })),
       reviews: [], reviewsPending: r.reviewsLeft, dirRem: r.directedMin, memDay: null
     }));
+    for (const tp of x.topics) tp.phm = Object.fromEntries(tp.ph.map(p => [p.phase, p]));
     // simulacros
     const S = est.simsLeft, Sdone = est.g.S - S;
-    const lastSim = clamp(E - 3, Math.max(Wst, T), E - 1);
-    const first = Math.max(Wst, T);
+    const lastSim = clamp(E - 3, Math.max(Wst, S0), E - 1);
+    const first = Math.max(Wst, S0);
     for (let k = 0; k < S; k++) {
       let rel;
       if (est.g.S === 1) rel = first + Math.floor((lastSim - first) / 2);
       else { const kk = k + Sdone; rel = first + Math.round(kk * (lastSim - first) / Math.max(1, est.g.S - 1)); }
-      x.sims.push({ k: Sdone + k + 1, n: est.g.S, release: Math.max(T, rel), rem: est.hsimMin, total: est.hsimMin });
+      x.sims.push({ k: Sdone + k + 1, n: est.g.S, release: Math.max(S0, rel), rem: est.hsimMin, total: est.hsimMin });
     }
     const pendingErrs = Math.max(0, est.errorsLeft - S); // simulacros ya hechos con errores sin revisar
-    for (let k = 0; k < est.errorsLeft; k++) x.errs.push({ k: est.g.S - est.errorsLeft + k + 1, n: est.g.S, release: k < pendingErrs ? T : null, rem: est.errMin, total: est.errMin });
+    for (let k = 0; k < est.errorsLeft; k++) x.errs.push({ k: est.g.S - est.errorsLeft + k + 1, n: est.g.S, release: k < pendingErrs ? S0 : null, rem: est.errMin, total: est.errMin });
     // temas ya memorizados: sus repasos se calculan desde la última fecha
     for (const tp of x.topics) {
-      if (tp.ph[2].rem === 0 && tp.reviewsPending > 0) {
+      if (seqDone(tp) && tp.reviewsPending > 0) {
         const anchor = tp.r.lastReview || tp.r.memDone;
-        const d0 = anchor ? Math.min(toDay(anchor), T - 1) : T - 1;
-        genReviews(x, tp, d0, T);
+        const d0 = Math.max(anchor ? Math.min(toDay(anchor), T - 1) : T - 1, S0 - 1);
+        genReviews(x, tp, d0, S0);
         const partial = Number((input.progress || {})[tp.id]?.reviewPartial) || 0;
         if (partial > 0 && tp.reviews[0]) tp.reviews[0].rem = Math.max(0, tp.reviews[0].rem - partial);
       }
@@ -337,7 +438,7 @@ function buildState(ctx) {
     const x = exs.find(e => e.exam.id === p.examId); if (!x) continue;
     let m = Number(p.minutes) || 0;
     const tp = x.topics.find(t => t.id === p.topicId);
-    if (p.kind === 'phase' && tp) { const ph = tp.ph[p.phase - 1]; const take = Math.min(ph.rem, m); ph.rem -= take; if (ph.rem <= 0 && ph.doneDay == null) ph.doneDay = toDay(p.date); }
+    if (p.kind === 'phase' && tp) { const ph = tp.phm[p.phase]; if (ph) { const take = Math.min(ph.rem, m); ph.rem -= take; if (ph.rem <= 0 && ph.doneDay == null) ph.doneDay = toDay(p.date); } }
     else if (p.kind === 'review' && tp) { const rv = tp.reviews.find(r => r.rem > 0) ; if (rv) rv.rem = 0; else if (tp.reviewsPending > 0) tp.reviewsPending--; }
     else if (p.kind === 'sim') { const s = x.sims.find(s => s.rem > 0); if (s) { s.rem = 0; const e = x.errs.find(e => e.release == null); if (e) e.release = toDay(p.date); } }
     else if (p.kind === 'errors') { const e = x.errs.find(e => e.rem > 0); if (e) e.rem = 0; }
@@ -354,6 +455,11 @@ function genReviews(x, tp, d0, T) {
   if (tp.r.mastery.high && offs.length) {
     const next = offs.length > 1 ? offs[1] - 1 : L;
     offs[0] = Math.min(Math.max(offs[0], Math.round(offs[0] * 1.5)), next);
+  } else if (tp.r.ret?.understanding && offs.length) {
+    // te costó entenderlo → primer repaso antes; lo entendiste muy bien → algo después
+    const f = clamp(understandF(tp.r.ret.understanding), 0.6, 1.4);
+    const next = offs.length > 1 ? offs[1] - 1 : L;
+    offs[0] = clamp(Math.round(offs[0] * f), 1, Math.max(1, next));
   }
   const each = tp.r.reviewEach;
   const n = tp.r.nTot;
@@ -373,12 +479,14 @@ function genReviews(x, tp, d0, T) {
   tp.reviewsPending = 0;
 }
 
-const w13 = x => x.topics.reduce((s, t) => s + t.ph[0].rem + t.ph[1].rem + t.ph[2].rem, 0);
+const seqRem = t => t.ph.reduce((s, p) => s + p.rem, 0);
+function seqDone(t) { return t.ph.every(p => p.rem <= 0); }
+const w13 = x => x.topics.reduce((s, t) => s + seqRem(t), 0);
 const wFin = x => x.topics.reduce((s, t) => s + t.reviews.reduce((a, r) => a + r.rem, 0) + t.reviewsPending * t.r.reviewEach + t.dirRem, 0)
   + x.sims.reduce((s, r) => s + r.rem, 0) + x.errs.reduce((s, r) => s + r.rem, 0);
 
 /** El repaso dirigido va en la ventana final; antes solo si hace falta y el tema ya está memorizado. */
-const dirOpen = (x, t, d) => d >= x.Wst || (d >= x.dirHard && t.ph[2].rem <= 0);
+const dirOpen = (x, t, d) => d >= x.Wst || (d >= x.dirHard && seqDone(t));
 
 function availableToday(x, d) {
   let a = w13(x);
@@ -391,10 +499,11 @@ function availableToday(x, d) {
 /** Mínimo que cada examen debe recibir hoy: se coloca todo el trabajo pendiente
  *  lo más tarde posible (hacia atrás desde cada plazo, respetando desde cuándo se
  *  puede hacer cada cosa); lo que no cabe en los días siguientes es lo que toca hoy. */
-function alapItems(st, d, active) {
+function alapItems(st, d0, active) {
   const items = [];
   for (const x of active) {
     const a = w13(x);
+    const d = Math.max(d0, x.S0);
     if (a > 0) items.push({ x, kind: 'phase', rel: d, dl: Math.max(x.P, d + 1), w: a });
     for (const tp of x.topics) {
       for (const rv of tp.reviews) if (rv.rem > 0) items.push({ x, kind: 'review', ref: rv, rel: Math.max(d, rv.hard), dl: x.E, w: rv.rem });
@@ -403,7 +512,7 @@ function alapItems(st, d, active) {
         const rel = Math.min(x.E - 1, Math.max(d, Math.min(x.P, x.E - 1)));
         items.push({ x, kind: 'future', rel: Math.max(d, rel - Math.max(1, Math.floor((x.E - d) / 3))), dl: x.E, w: tp.reviewsPending * tp.r.reviewEach });
       }
-      if (tp.dirRem > 0) items.push({ x, kind: 'directed', ref: tp, rel: Math.max(d, tp.ph[2].rem <= 0 ? x.dirHard : x.Wst), dl: x.E, w: tp.dirRem });
+      if (tp.dirRem > 0) items.push({ x, kind: 'directed', ref: tp, rel: Math.max(d, seqDone(tp) ? x.dirHard : x.Wst), dl: x.E, w: tp.dirRem });
     }
     for (const sm of x.sims) if (sm.rem > 0) items.push({ x, kind: 'sim', ref: sm, rel: Math.max(d, sm.release), dl: x.E, w: sm.rem });
     for (const e of x.errs) if (e.rem > 0) {
@@ -473,11 +582,11 @@ function waterFill(items, amount, weight, room) {
   return left;
 }
 
-function allocateDay(st, d, C, active) {
+function allocateDay(st, d, C, active, pending = active) {
   const S = st.settings;
   const R = S.round;
   const info = active.map(x => ({ x, avail: availableToday(x, d), a: 0, m: 0, r: 0 }));
-  const mand = mandatoryToday(st, d, active);
+  const mand = mandatoryToday(st, d, pending); // los exámenes que aún no han empezado también reservan sus días
   const eveAll = st.exs.filter(x => x.E === d + 1 && x.eve); // la víspera se reserva aunque ese examen no tenga tareas
   const otherLimit = eveAll.length ? Math.min(...eveAll.map(x => x.eveOther)) : Infinity;
   const isOther = o => eveAll.length > 0 && !eveAll.includes(o.x);
@@ -566,6 +675,8 @@ export const reviewActivity = type => (TYPE_ACT[type] || TYPE_ACT.desarrollo).re
 export const finalActivity = type => (TYPE_ACT[type] || TYPE_ACT.desarrollo).final;
 
 function phaseVerb(f, unit) {
+  if (f === 5) return 'Resolver';
+  if (f === 6) return 'Rehacer';
   if (unit === 'exercises') return { 1: 'Resolver', 2: 'Formulario de métodos de', 3: 'Rehacer los fallados de', 4: 'Repasar' }[f];
   return { 1: 'Leer y subrayar', 2: 'Esquematizar', 3: 'Memorizar', 4: 'Repasar' }[f];
 }
@@ -587,13 +698,18 @@ function fillExam(st, x, d, budget, emit, dayCtx) {
     item.rem -= m; left -= m; return m;
   };
 
-  const phaseReady = (tp, f) => tp.ph[f - 1].rem > 0 && (f === 1 || tp.ph[f - 2].rem <= 0);
+  const phaseReady = (tp, f) => {
+    const ph = tp.phm[f];
+    if (!ph || ph.rem <= 0) return false;
+    for (const p of tp.ph) { if (p === ph) return true; if (p.rem > 0) return false; }
+    return false;
+  };
   const streamNext = f => { for (const i of x.order) { const tp = x.topics[i]; if (phaseReady(tp, f)) return tp; } return null; };
   const consume = (f, amount) => {
     let used = 0;
     while (amount - used > EPS) {
       const tp = streamNext(f); if (!tp) break;
-      const ph = tp.ph[f - 1];
+      const ph = tp.phm[f];
       const before = ph.total - ph.rem;
       const crumbOk = ph.rem - (amount - used) > 0 && ph.rem - (amount - used) < S.minBlock;
       const m = take(ph, crumbOk ? Infinity : amount - used);
@@ -603,22 +719,23 @@ function fillExam(st, x, d, budget, emit, dayCtx) {
       emit({ kind: 'phase', x, tp, phase: f, minutes: m, from: before, to: before + m, late: d >= x.P, finish: ph.rem <= 0 });
       if (ph.rem <= 0) {
         ph.doneDay = d;
-        if (f === 3) { tp.memDay = d; genReviews(x, tp, d, st.T); }
+        if (seqDone(tp)) { tp.memDay = d; genReviews(x, tp, d, st.T); }
       }
     }
     return used;
   };
-  const earliestPending = () => { for (const f of [1, 2, 3]) if (x.topics.some(t => t.ph[f - 1].rem > 0)) return f; return 0; };
+  const earliestPending = () => { for (const f of SEQ_PHASES) if (x.topics.some(t => t.phm[f]?.rem > 0)) return f; return 0; };
+  const nextReady = f => { for (const g of SEQ_PHASES) if (g > f && streamNext(g)) return g; return 0; };
   const phaseFill = amount => {
     if (amount <= EPS) return 0;
     const f = earliestPending(); if (!f) return 0;
-    const nxt = f < 3 && streamNext(f + 1) ? f + 1 : 0;
+    const nxt = nextReady(f);
     const a2 = nxt ? Math.floor(amount * (1 - S.mix) / S.round + EPS) * S.round : 0;
     let used = consume(f, amount - a2);
     if (nxt) used += consume(nxt, a2);
     for (let guard = 0; guard < 6 && amount - used > EPS; guard++) {
       let got = 0;
-      for (const g of [1, 2, 3]) got += consume(g, amount - used - got);
+      for (const g of SEQ_PHASES) got += consume(g, amount - used - got);
       used += got; if (got <= EPS) break;
     }
     return used;
@@ -632,6 +749,7 @@ function fillExam(st, x, d, budget, emit, dayCtx) {
     if (x.topics.includes(ref)) { // repaso dirigido adelantado porque la ventana final no da para todo
       if (!dirOpen(x, ref, d)) continue;
       const m = Math.min(ref.dirRem, Math.max(Math.ceil(mins), S.minBlock), left);
+      if (m > 0 && m < S.minBlock && m < ref.dirRem) continue; // sin migas
       if (m > 0) { ref.dirRem -= m; left -= m; emit({ kind: 'directed', x, tp: ref, minutes: m, finish: ref.dirRem <= 0 }); }
       continue;
     }
@@ -667,8 +785,9 @@ function fillExam(st, x, d, budget, emit, dayCtx) {
     const daysLeft = Math.max(1, x.E - d);
     for (const tp of tps) {
       if (left <= EPS) break;
-      const fair = Math.max(S.round, Math.ceil(tp.dirRem / daysLeft / 5) * 5);
+      const fair = Math.max(S.minBlock, Math.ceil(tp.dirRem / daysLeft / 5) * 5);
       const m = Math.min(tp.dirRem, fair, left);
+      if (m < S.minBlock && m < tp.dirRem) continue; // sin migas
       tp.dirRem -= m; left -= m;
       emit({ kind: 'directed', x, tp, minutes: m, finish: tp.dirRem <= 0 });
     }
@@ -679,7 +798,7 @@ function fillExam(st, x, d, budget, emit, dayCtx) {
   // si sobra, repaso dirigido sin límite parejo
   if (d >= x.Wst && left > EPS) {
     for (const tp of x.topics.filter(t => t.dirRem > 0).sort((p, q) => q.r.P - p.r.P)) {
-      if (left <= EPS) break; const m = Math.min(tp.dirRem, left); tp.dirRem -= m; left -= m; emit({ kind: 'directed', x, tp, minutes: m, finish: tp.dirRem <= 0 });
+      if (left <= EPS) break; const m = Math.min(tp.dirRem, left); if (m < S.minBlock && m < tp.dirRem) continue; tp.dirRem -= m; left -= m; emit({ kind: 'directed', x, tp, minutes: m, finish: tp.dirRem <= 0 });
     }
   }
   return budget - left;
@@ -695,34 +814,36 @@ function fmtUnits(unit, a, b) {
 
 function phaseTask(st, ev, d) {
   const { x, tp, phase } = ev;
-  const ph = tp.ph[phase - 1];
+  const ph = tp.phm[phase];
   const r = tp.r;
   const U = ph.U, M = ph.total;
   const uFrom = ph.u0 + (M > 0 ? U * ev.from / M : 0);
   const uTo = ph.u0 + (M > 0 ? U * ev.to / M : 0);
-  const unitWord = r.unit === 'exercises' ? 'ejerc.' : 'pág.';
+  const unitWord = ph.unit === 'exercises' ? 'ejerc.' : 'pág.';
   const sp = r.speeds[phase];
-  const factor = r.phases[phase - 1].factor;
+  const factor = ph.factor;
   let how = `${fmtNum(U, 1)} ${unitWord} ÷ ${fmtNum(sp, 2)} ${unitWord}/h`;
   if (phase === 2) how += ` × ${fmtNum(factor, 2)} (tipo de examen)`;
   if (phase === 3) how += ` × ${fmtNum(factor, 2)} (tipo × pasadas × importancia)`;
   how += ` = ${fmtNum(M / 60, 1)} h para esta vuelta`;
   let why;
-  if (ev.late) why = `Atrasado: las vueltas 1–3 debían acabar antes del ${fmtDate(fromDay(x.P))}`;
-  else if (phase === 1 && r.diff === 'dificil') why = `Tema difícil: empieza pronto para tener ${r.nTot} repaso${r.nTot > 1 ? 's' : ''} antes del examen`;
-  else if (phase === 1 && tp.advanced) why = `Adelantado por prioridad (P = ${fmtNum(r.P, 2)})`;
-  else if (phase === 1) why = 'Sigue el orden del temario';
-  else why = `${PHASE_NAMES[phase - 1]} terminada: toca la vuelta ${phase}`;
+  const pos = tp.ph.indexOf(ph);
+  const prev = pos > 0 ? tp.ph[pos - 1].phase : 0;
+  if (ev.late) why = `Atrasado: el temario debía estar hecho antes del ${fmtDate(fromDay(x.P))}`;
+  else if (!prev && r.diff === 'dificil' && r.nTot) why = `Tema difícil: empieza pronto para tener ${r.nTot} repaso${r.nTot > 1 ? 's' : ''} antes del examen`;
+  else if (!prev && tp.advanced) why = `Adelantado por prioridad (P = ${fmtNum(r.P, 2)})`;
+  else if (!prev) why = 'Sigue el orden del temario';
+  else why = `${PHASE_NAMES[prev]} terminada: toca ${PHASE_NAMES[phase].toLowerCase()}`;
   return {
-    kind: 'phase', phase, unit: r.unit,
+    kind: 'phase', phase, unit: ph.unit,
     activity: PHASE_NAMES[phase],
-    objective: phaseObjective(phase, r, uFrom, uTo),
+    objective: phaseObjective(phase, r, uFrom, uTo, ph.unit),
     unitFrom: uFrom, unitTo: uTo, units: uTo - uFrom, why, how
   };
 }
 
-function phaseObjective(phase, r, a, b) {
-  return `${phaseVerb(phase, r.unit)} ${fmtUnits(r.unit, a, b)}${phase === 3 && r.mEff > 1.01 ? ` (${fmtNum(r.mEff, 1)} pasadas)` : ''}`;
+function phaseObjective(phase, r, a, b, unit = phase >= 5 ? 'exercises' : r.unit) {
+  return `${phaseVerb(phase, unit)} ${fmtUnits(unit, a, b)}${phase === 3 && r.mEff > 1.01 ? ` (${fmtNum(r.mEff, 1)} pasadas)` : ''}`;
 }
 
 export function fmtDate(iso) {
@@ -746,11 +867,12 @@ export function schedule(input) {
   for (let i = 0; i < H; i++) {
     const d = T + i;
     const C = st.cap[i];
-    const active = st.exs.filter(x => x.E > d && (w13(x) + wFin(x)) > 0);
+    const pending = st.exs.filter(x => x.E > d && (w13(x) + wFin(x)) > 0);
+    const active = pending.filter(x => d >= x.S0);
     const dayInfo = { date: fromDay(d), capacity: C, base: st.capBase[i], overloaded: false, used: 0 };
     days.push(dayInfo);
     if (!active.length) continue;
-    const { alloc, overloaded } = allocateDay(st, d, C, active);
+    const { alloc, overloaded } = allocateDay(st, d, C, active, pending);
     dayInfo.overloaded = overloaded;
     const raw = [];
     const emit = ev => raw.push(ev);
@@ -822,14 +944,16 @@ function mergeEvents(st, raw, d) {
     else if (g.kind === 'review') {
       const rv = g.rv;
       body = {
-        kind: 'review', phase: 4, activity: rv.extra ? 'Repaso extra' : `Repaso ${rv.k} de ${rv.n}`,
-        objective: reviewActivity(x.exam.type),
+        kind: 'review', phase: g.tp.r.rev4 ? 4 : 6, activity: rv.extra ? 'Repaso extra' : `Repaso ${rv.k} de ${rv.n}`,
+        objective: g.tp.r.rev4 && g.tp.r.rev6 ? `${reviewActivity(x.exam.type)} + rehacer ejercicios`
+          : g.tp.r.rev6 ? 'Rehacer ejercicios del tema sin mirar la solución y repasar los fallados' : reviewActivity(x.exam.type),
+        reviewParts: { theory: g.tp.r.rev4, exercises: g.tp.r.rev6 },
         why: rv.extra ? `Dominio ${Math.round(g.tp.r.mastery.mastery * 100)} % por debajo del mínimo de tu nota (${Math.round(x.est.g.minMastery * 100)} %)`
           : g.overdue ? `Atrasado: tocaba el ${fmtDate(fromDay(rv.due))}`
           : rv.poor ? 'Espaciado corto: queda poco tiempo hasta el examen'
           : g.early ? `Adelantado (tocaba el ${fmtDate(fromDay(rv.due))}) porque hoy sobra tiempo`
-          : `Toca a los ${rv.due - rv.d0} días de memorizar el tema`,
-        how: `${fmtNum(g.tp.r.amount, 0)} ${g.tp.r.unit === 'exercises' ? 'ejerc.' : 'pág.'} ÷ ${fmtNum(g.tp.r.speeds[4], 1)}/h × importancia = ${fmtNum(rv.total / 60, 2)} h`,
+          : `Toca a los ${rv.due - rv.d0} días de terminar el tema (repetición espaciada)`,
+        how: [g.tp.r.rev4 ? `${fmtNum(g.tp.r.amount, 0)} ${g.tp.r.unit === 'exercises' ? 'ejerc.' : 'pág.'} ÷ ${fmtNum(g.tp.r.speeds[4], 1)}/h` : '', g.tp.r.rev6 ? `${fmtNum(g.tp.r.ex, 0)} ejerc. ÷ ${fmtNum(g.tp.r.speeds[6], 1)}/h` : ''].filter(Boolean).join(' + ') + ` × importancia = ${fmtNum(rv.total / 60, 2)} h`,
         reviewIndex: rv.k, extra: !!rv.extra, whole: g.minutes >= rv.total
       };
     } else if (g.kind === 'sim') {
@@ -871,18 +995,20 @@ function mergeEvents(st, raw, d) {
         t.unitFrom = body.unitFrom + span * acc / total;
         t.unitTo = body.unitFrom + span * (acc + m) / total;
         t.units = t.unitTo - t.unitFrom;
-        t.objective = phaseObjective(body.phase, g.tp.r, t.unitFrom, t.unitTo);
+        t.objective = phaseObjective(body.phase, g.tp.r, t.unitFrom, t.unitTo, body.unit);
       }
       acc += m;
       t.id = `${t.date}·${hashInput([g.key, p])}`;
       out.push(t);
     });
   }
-  out.sort((a, b) => b.priority - a.priority || cmpId(a.examId, b.examId) || cmpId(a.topicId || '', b.topicId || '') || byNum(a.phase === 'final' ? 5 : a.phase, b.phase === 'final' ? 5 : b.phase));
+  out.sort((a, b) => b.priority - a.priority || cmpId(a.examId, b.examId) || cmpId(a.topicId || '', b.topicId || '') || byNum(a.phase === 'final' ? 9 : a.phase, b.phase === 'final' ? 9 : b.phase));
   return out;
 }
 
 /* ------------------------------------------------------------ viabilidad */
+/** Prueba de carga acumulada (EDF). Con días de inicio, se prueba cada intervalo [s, D):
+ *  el trabajo que solo puede hacerse dentro de él tiene que caber en sus horas. */
 export function loadTest(st, withMargin) {
   const { T, H, prefix } = st;
   const capUntil = D => prefix[clamp(D - T, 0, H)];
@@ -894,14 +1020,19 @@ export function loadTest(st, withMargin) {
     if (b > 0) buckets.push({ x, D: x.E, w: b, kind: 'examen' });
   }
   buckets.sort((p, q) => byNum(p.D, q.D) || byNum(p.x.ei, q.x.ei));
-  let cum = 0, worst = null;
-  for (const b of buckets) {
-    cum += b.w;
-    const cap = capUntil(b.D);
-    const rho = cap > 0 ? cum / cap : (cum > 0 ? Infinity : 0);
-    const useful = usefulDays(st, T, b.D);
-    const cut = { D: b.D, date: fromDay(b.D), x: b.x, kind: b.kind, need: cum, cap, rho, useful };
-    if (!worst || rho > worst.rho + 1e-9) worst = cut;
+  const starts = [...new Set([T, ...st.exs.map(x => x.S0)])].sort(byNum);
+  let worst = null;
+  for (const s0 of starts) {
+    let cum = 0;
+    for (const b of buckets) {
+      if (b.x.S0 < s0) continue;
+      cum += b.w;
+      const cap = capUntil(b.D) - capUntil(s0);
+      const rho = cap > 0 ? cum / cap : (cum > 0 ? Infinity : 0);
+      const useful = usefulDays(st, s0, b.D);
+      const cut = { D: b.D, date: fromDay(b.D), from: fromDay(s0), x: b.x, kind: b.kind, need: cum, cap, rho, useful };
+      if (!worst || rho > worst.rho + 1e-9) worst = cut;
+    }
   }
   return worst || { rho: 0, need: 0, cap: 0, useful: 0 };
 }
@@ -957,9 +1088,10 @@ export function plan(input) {
     g: x.est.g, simsLeft: x.est.simsLeft,
     topics: x.est.rows.map(r => ({
       id: r.id, name: r.name, P: r.P, mastery: r.mastery, reviewsLeft: r.reviewsLeft,
-      minutes: { 1: r.phases[0].minutes, 2: r.phases[1].minutes, 3: r.phases[2].minutes, 4: r.reviewsLeft * r.reviewEach, final: r.directedMin }
+      seq: r.seq, rev4: r.rev4, rev6: r.rev6, ret: r.ret,
+      minutes: { ...Object.fromEntries(r.phases.map(p => [p.phase, p.minutes])), 4: r.rev4Min, 6: r.rev6Min, final: r.directedMin }
     })),
-    windowStart: fromDay(x.Wst), phaseDeadline: fromDay(x.P)
+    windowStart: fromDay(x.Wst), phaseDeadline: fromDay(x.P), startDay: fromDay(x.S0)
   }));
   const tasks = sim.tasks.map(({ seq, ...t }) => t);
   return {
@@ -978,8 +1110,8 @@ export function plan(input) {
 }
 
 export function planInputKey(input) {
-  const pick = ({ today, subjects, exams, topics, availability, speeds, settings, progress, examProgress, assessments, pinned, usedToday }) =>
-    ({ today, subjects, exams, topics, availability, speeds, settings, progress, examProgress, assessments, pinned, usedToday });
+  const pick = ({ today, subjects, exams, topics, availability, speeds, settings, progress, examProgress, assessments, pinned, usedToday, events }) =>
+    ({ today, subjects, exams, topics, availability, speeds, settings, progress, examProgress, assessments, pinned, usedToday, events });
   return pick(input);
 }
 
@@ -1035,9 +1167,10 @@ export function alternatives(input) {
   const patchExam = (fields) => ({ ...input, exams: input.exams.map(e => (e.id === failing ? { ...e, ...fields } : e)) });
   // 3 · menos días de repaso final
   if (exam) {
-    const R = Number(exam.finalReviewDays ?? 5);
+    const R = exam.finishDate ? Math.max(0, toDay(exam.date) - 1 - toDay(exam.finishDate)) : Number(exam.finalReviewDays ?? 5);
     for (let r = R - 1; r >= 0; r--) {
-      if (ok(patchExam({ finalReviewDays: r }))) { out.push({ kind: 'review', label: 'Menos días de repaso final', detail: `${exam.subjectName || base.feasibility.binding.subject}: de ${R} a ${r} días. Menos simulacros y repaso más comprimido`, patch: { examId: failing, finalReviewDays: r }, result: okStatus(patchExam({ finalReviewDays: r })) }); break; }
+      const pt = { finalReviewDays: r, finishDate: null };
+      if (ok(patchExam(pt))) { out.push({ kind: 'review', label: 'Menos días de repaso final', detail: `${exam.subjectName || base.feasibility.binding.subject}: de ${R} a ${r} días. Menos simulacros y repaso más comprimido`, patch: { examId: failing, finalReviewDays: r }, result: okStatus(patchExam(pt)) }); break; }
     }
   }
   // 4 · bajar la nota objetivo
@@ -1065,10 +1198,11 @@ export function alternatives(input) {
 /** Propone velocidades a partir de las sesiones. La estimación inicial pesa como 2 h de práctica;
  *  cada 5 sesiones más nuevas, las anteriores valen la mitad. */
 export function learnSpeeds(input) {
-  const sessions = (input.sessions || []).filter(s => s.minutes >= 10 && s.units > 0 && s.phase >= 1 && s.phase <= 4);
+  const sessions = (input.sessions || []).filter(s => s.minutes >= 10 && s.units > 0 && s.phase >= 1 && s.phase <= 6);
   const groups = new Map();
   for (const s of sessions) {
-    const k = [s.subjectId || '', s.unit === 'exercises' ? 'exercises' : 'pages', s.phase, s.difficulty || 'media'].join('|');
+    // se agrupa por la dificultad que tú notaste: una sesión fácil y rápida no abarata los temas difíciles
+    const k = [s.subjectId || '', s.unit === 'exercises' || s.phase >= 5 ? 'exercises' : 'pages', s.phase, s.perceived || s.difficulty || 'media'].join('|');
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(s);
   }
@@ -1082,7 +1216,7 @@ export function learnSpeeds(input) {
     const hours = list.reduce((s, x) => s + x.minutes / 60, 0);
     if (hours < 3 - EPS) continue;
     const cur = speedFor(input, subjectId || null, unit, phase, difficulty);
-    const init = DEFAULT_SPEEDS[unit][phase][difficulty];
+    const init = (DEFAULT_SPEEDS[unit][phase] || DEFAULT_SPEEDS[unit][1])[difficulty];
     let wu = init * 2, wh = 2;
     list.forEach((x, i) => { const w = 0.5 ** Math.floor(i / 5); wu += w * x.units; wh += w * x.minutes / 60; });
     const v = wu / wh;
@@ -1120,7 +1254,7 @@ export function topicTimeline(tasks, examId) {
     if (t.examId !== examId || !t.topicId) continue;
     if (!map.has(t.topicId)) map.set(t.topicId, {});
     const row = map.get(t.topicId);
-    const k = t.kind === 'phase' ? t.phase : t.kind === 'review' ? 4 : 'final';
+    const k = t.kind === 'phase' ? t.phase : t.kind === 'review' ? 'rev' : 'final';
     if (!row[k]) row[k] = { from: t.date, to: t.date, minutes: 0, dates: [] };
     const r = row[k];
     if (t.date < r.from) r.from = t.date;

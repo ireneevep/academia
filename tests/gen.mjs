@@ -31,9 +31,26 @@ export function randomInput(seed) {
       });
     }
   }
+  // novedades v2 (con otro generador para no alterar los casos de siempre)
+  const r2 = rng(seed * 7919 + 13);
+  const PH = [[1, 2, 3, 4], [1, 2, 5, 6], [1, 2, 3, 4, 5, 6], [1, 5, 6], [1, 2, 3], [2, 3, 4], [1, 2, 5]];
+  for (const e of exams) {
+    if (r2() < 0.35) e.phases = pick(r2, PH);
+    const span = P.toDay(e.date) - P.toDay(today);
+    if (r2() < 0.25) e.startDate = P.addDays(today, int(r2, 0, Math.max(0, Math.floor(span / 3))));
+    if (r2() < 0.25) { e.finishDate = P.addDays(e.date, -int(r2, 1, Math.max(1, Math.min(10, Math.floor(span / 3))))); }
+  }
+  for (const t of topics) {
+    if (r2() < 0.4) t.exercises = int(r2, 2, 15);
+    if (r2() < 0.2) t.phases = pick(r2, PH);
+  }
+  const events = [];
+  for (const t of topics) if (r2() < 0.25) {
+    events.push({ topicId: t.id, date: P.addDays(today, -int(r2, 1, 20)), kind: 'phase', phase: 1, understanding: int(r2, 1, 5) });
+  }
   const weekly = Array.from({ length: 7 }, () => (r() < 0.12 ? 0 : int(r, 2, 9)));
   const overrides = {};
   if (r() < 0.4) overrides[P.addDays(today, int(r, 0, 20))] = { hours: 0, free: true };
-  return { today, subjects, exams, topics, availability: { weekly, overrides } };
+  return { today, subjects, exams, topics, events, availability: { weekly, overrides } };
 }
 

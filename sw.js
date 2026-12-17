@@ -1,6 +1,6 @@
 /* Service worker de Academia: la app funciona sin conexión.
    Cambia VERSION en cada despliegue para que los iPhone descarguen la versión nueva. */
-const VERSION = 'academia-1.0.0';
+const VERSION = 'academia-2.0.0';
 const SHELL = ['./', './index.html', './styles.css', './js/app.js', './js/store.js', './js/planner.js', './manifest.webmanifest',
   './icons/apple-touch-icon.png', './icons/icon-192.png', './icons/icon-512.png', './icons/favicon-64.png'];
 

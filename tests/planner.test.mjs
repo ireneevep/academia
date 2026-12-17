@@ -198,7 +198,7 @@ test(`propiedades del motor en ${CASES} casos aleatorios`, () => {
     for (const t of pl.tasks) { assert.ok(t.date < examById.get(t.examId).date, `después del examen · ${ctx}`); assert.ok(t.date >= T); }
     // conservación
     if (!pl.unplaced.length) {
-      for (const est of pl.estimates) for (const tp of est.topics) for (const f of [1, 2, 3]) {
+      for (const est of pl.estimates) for (const tp of est.topics) for (const f of tp.seq) {
         const planned = sumBy(pl.tasks.filter(t => t.topicId === tp.id && t.kind === 'phase' && t.phase === f), t => t.minutes);
         assert.ok(Math.abs(planned - tp.minutes[f]) <= 15, `conservación ${tp.id} fase ${f}: ${planned} vs ${tp.minutes[f]} · ${ctx}`);
       }
@@ -207,15 +207,18 @@ test(`propiedades del motor en ${CASES} casos aleatorios`, () => {
         assert.ok(Math.abs(planned - est.work) <= 15, `conservación examen ${est.examId}: ${planned} vs ${est.work} · ${ctx}`);
       }
     }
-    // plazos: si no es Inviable, las vueltas 1–3 acaban antes de la ventana final
+    // plazos: si no es Inviable, el temario acaba antes de la ventana final (o del día de fin elegido)
     if (pl.status !== 'inviable') {
       for (const t of pl.tasks.filter(t => t.kind === 'phase')) {
         const e = examById.get(t.examId);
+        if (e.finishDate) { assert.ok(t.date <= e.finishDate, `fin del temario ${e.finishDate} · ${ctx}`); continue; }
         const P_ = P.addDays(e.date, -Math.max(0, e.finalReviewDays));
         assert.ok(t.date < P_ || e.finalReviewDays === 0, `plazo vueltas 1–3 · ${ctx}`);
       }
       assert.equal(pl.unplaced.length, 0);
     }
+    // día de inicio: nada antes
+    for (const t of pl.tasks) { const e = examById.get(t.examId); if (e.startDate) assert.ok(t.date >= e.startDate, `antes del inicio ${e.startDate}: ${t.date} · ${ctx}`); }
     // orden de vueltas
     const byTopic = new Map();
     for (const t of pl.tasks.filter(t => t.kind === 'phase')) {
@@ -223,7 +226,7 @@ test(`propiedades del motor en ${CASES} casos aleatorios`, () => {
       const o = byTopic.get(k); o[t.phase] = o[t.phase] || { first: t.date, last: t.date };
       if (t.date < o[t.phase].first) o[t.phase].first = t.date; if (t.date > o[t.phase].last) o[t.phase].last = t.date;
     }
-    for (const [k, o] of byTopic) for (const f of [2, 3]) if (o[f] && o[f - 1]) assert.ok(o[f].first >= o[f - 1].last, `orden de vueltas ${k} · ${ctx}`);
+    for (const [k, o] of byTopic) { const fs = P.SEQ_PHASES.filter(f => o[f]); for (let i = 1; i < fs.length; i++) assert.ok(o[fs[i]].first >= o[fs[i - 1]].last, `orden de fases ${k} · ${ctx}`); }
     // espaciado: cada repaso empieza después del anterior y antes del examen
     const rev = new Map();
     for (const t of pl.tasks.filter(t => t.kind === 'review' && !t.extra)) {
@@ -269,4 +272,80 @@ test('rendimiento: reajuste en menos de 1 s con 6 exámenes y 80 temas', () => {
   const ms = performance.now() - t0;
   assert.ok(ms < 1000, `${Math.round(ms)} ms`);
   assert.ok(pl.tasks.length > 0);
+});
+
+/* ------------------------------------------------------------ versión 2 */
+test('fases elegibles: comprensión, esquemas y ejercicios (sin memorizar)', () => {
+  const inp = base150({ phases: [1, 2, 5, 6] });
+  inp.topics[0].exercises = 20;
+  const e = P.estimateExam(inp, inp.exams[0]);
+  assert.equal(e.byPhase[3], 0, 'sin memorización');
+  assert.equal(e.byPhase[4], 0, 'sin repasos de teoría');
+  assert.equal(e.byPhase[5], Math.round(20 / 2.4 * 60), 'ejercicios: 20 / 2,4 por hora');
+  assert.equal(e.byPhase[6], 2 * Math.round(20 / 8 * 60), 'dos repasos de ejercicios (nota 7)');
+  const pl = P.plan(inp);
+  const kinds = new Set(pl.tasks.filter(t => t.kind === 'phase').map(t => t.phase));
+  assert.deepEqual([...kinds].sort(), [1, 2, 5]);
+  const firstEx = pl.tasks.find(t => t.phase === 5).date;
+  const lastSch = pl.tasks.filter(t => t.phase === 2).map(t => t.date).sort().pop();
+  assert.ok(firstEx >= lastSch, 'los ejercicios van después de los esquemas');
+  assert.ok(pl.tasks.some(t => t.kind === 'review' && t.phase === 6), 'hay repasos de ejercicios');
+  // el tema puede tener sus propias fases, distintas de las del examen
+  const inp2 = base150({ phases: [1, 2, 5, 6] });
+  inp2.topics[0].exercises = 20; inp2.topics[0].phases = [1, 2, 3, 4];
+  assert.equal(P.estimateExam(inp2, inp2.exams[0]).byPhase[5], 0);
+});
+
+test('sin ejercicios no hay fases 5 y 6 aunque estén marcadas', () => {
+  const inp = base150({ phases: [1, 5, 6] });
+  const e = P.estimateExam(inp, inp.exams[0]);
+  assert.equal(e.byPhase[5] + e.byPhase[6], 0);
+  assert.equal(e.byPhase[1], 1800);
+});
+
+test('día de inicio y día de fin del temario', () => {
+  const inp = base150({ startDate: '2026-12-10', finishDate: '2027-01-04' });
+  const pl = P.plan(inp);
+  assert.ok(pl.tasks.every(t => t.date >= '2026-12-10'), 'nada antes del inicio');
+  assert.ok(pl.tasks.filter(t => t.kind === 'phase').every(t => t.date <= '2027-01-04'), 'temario hasta el día de fin');
+  assert.ok(pl.tasks.filter(t => t.date > '2027-01-04').every(t => t.kind !== 'phase'), 'después, solo repasos');
+  assert.equal(pl.estimates[0].phaseDeadline, '2027-01-05');
+  // si el inicio deja poco tiempo, la prueba de carga lo detecta aunque el total de horas alcance
+  const tight = base150({ startDate: '2027-01-08' });
+  assert.equal(P.plan(tight).status, 'inviable');
+});
+
+test('curva del olvido: decae con el tiempo y cada repaso espaciado la refuerza', () => {
+  const topic = { id: 't', amount: 20, difficulty: 'media' };
+  const d = P.toDay('2026-12-20');
+  const one = P.topicRetention(topic, null, [{ topicId: 't', date: '2026-12-10', kind: 'phase', phase: 3 }], [], d);
+  assert.ok(one.R > 0.3 && one.R < 0.6, `diez días sin repasar: ${one.R}`);
+  const rev = P.topicRetention(topic, null, [{ topicId: 't', date: '2026-12-10', kind: 'phase', phase: 3 }, { topicId: 't', date: '2026-12-13', kind: 'review', phase: 4 }], [], d);
+  assert.ok(rev.S > one.S && rev.R > one.R, 'el repaso aumenta la estabilidad');
+  const easy = P.topicRetention(topic, null, [{ topicId: 't', date: '2026-12-10', kind: 'phase', phase: 3, understanding: 5 }], [], d);
+  const hard = P.topicRetention(topic, null, [{ topicId: 't', date: '2026-12-10', kind: 'phase', phase: 3, understanding: 1 }], [], d);
+  assert.ok(easy.S > hard.S, 'lo bien entendido se olvida más despacio');
+  const longer = P.topicRetention({ ...topic, amount: 120 }, null, [{ topicId: 't', date: '2026-12-10', kind: 'phase', phase: 3 }], [], d);
+  assert.ok(longer.S < one.S, 'un tema más extenso se olvida antes');
+  assert.equal(P.topicRetention(topic, null, [], [], d), null, 'sin sesiones no hay curva');
+  for (let x = d - 10; x < d; x++) assert.ok(P.retentionAt(one, x) >= P.retentionAt(one, x + 1));
+});
+
+test('velocidad aprendida: se agrupa por la dificultad percibida', () => {
+  const inp = base150();
+  inp.sessions = Array.from({ length: 4 }, (_, i) => ({ id: 'x' + i, date: '2026-11-2' + i, subjectId: 's1', unit: 'pages', phase: 1, difficulty: 'media', perceived: 'facil', units: 12, minutes: 60 }));
+  const props = P.learnSpeeds(inp);
+  assert.equal(props.length, 1);
+  assert.equal(props[0].difficulty, 'facil', 'una sesión fácil no cambia la velocidad de los temas medios');
+});
+
+test('entendimiento bajo: el primer repaso llega antes', () => {
+  const mk = u => {
+    const inp = base150();
+    inp.topics[0].initialPhase = 3; // temario hecho; quedan los repasos
+    inp.progress = { t1: { memDone: '2026-11-30' } };
+    inp.events = [{ topicId: 't1', date: '2026-11-30', kind: 'phase', phase: 3, understanding: u }];
+    return P.plan(inp).tasks.filter(t => t.kind === 'review').map(t => t.date).sort()[0];
+  };
+  assert.ok(mk(1) < mk(5));
 });
