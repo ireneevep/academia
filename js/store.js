@@ -4,9 +4,10 @@
 import * as SR from './srs.js';
 import { emptyRewards, normalizeRewards } from './rewards.js';
 import * as St from './study.js';
+import * as P from './plan.js';
 
 const DB = 'academia', STORE = 'kv', KEY = 'state', LS = 'academia-state', LEGACY = 'academia-v3-copia';
-export const SCHEMA = 6;
+export const SCHEMA = 7;
 const V4 = 5; // primera versión de datos de la repetición espaciada
 
 export const SUBJECT_COLORS = ['#ff7a59', '#20a98a', '#6e83f5', '#e2659b', '#9a72f0', '#e8a317', '#4fae5a', '#3aa2d6', '#8e8a80'];
@@ -21,7 +22,8 @@ export const uid = (p = '') => p + Date.now().toString(36) + Math.random().toStr
 export const DEFAULT_APP_SETTINGS = {
   srs: { ...SR.DEFAULT_SRS },
   heat: [1, 2, 4],              // umbrales (h) del calendario de horas
-  pomo: { work: 25, brk: 5, long: 15, every: 4 }
+  pomo: { work: 25, brk: 5, long: 15, every: 4 },
+  load: { ...P.DEFAULT_LOAD }
 };
 
 export function emptyState() {
@@ -37,6 +39,8 @@ export function emptyState() {
     notice: null,         // avisos ya vistos
     profile: St.emptyProfile(),
     grades: {},           // asignatura → { target, components, items } (notas)
+    term: { start: null, end: null },   // periodo de clases (cuatrimestre)
+    holidays: [],         // { id, from, to, name }: sin clase
     rewards: emptyRewards()
   };
 }
@@ -114,7 +118,11 @@ function normSubject(x) {
     kind: St.KINDS.some(([k]) => k === x.kind) ? x.kind : 'teorica',
     method: St.METHODS.some(([k]) => k === x.method) ? x.method : 'vueltas',
     passes: Array.isArray(x.passes) ? x.passes.filter(v => v && v.id && v.name).map(v => ({ id: v.id, name: String(v.name).slice(0, 40), k: v.k || null })) : [],
-    sheets: Array.isArray(x.sheets) ? x.sheets.filter(v => v && v.id).map(v => ({ id: v.id, name: String(v.name || 'Boletín').slice(0, 60), total: Math.max(0, Math.round(Number(v.total) || 0)), done: Math.max(0, Math.round(Number(v.done) || 0)), topicId: v.topicId || null })) : []
+    sheets: Array.isArray(x.sheets) ? x.sheets.filter(v => v && v.id).map(v => ({ id: v.id, name: String(v.name || 'Boletín').slice(0, 60), total: Math.max(0, Math.round(Number(v.total) || 0)), done: Math.max(0, Math.round(Number(v.done) || 0)), topicId: v.topicId || null })) : [],
+    plan: P.normalizePlan(x.plan),
+    slots: Array.isArray(x.slots) ? x.slots.filter(v => v && Number(v.wd) >= 0 && Number(v.wd) <= 6 && P.slotHours(v) > 0).map(v => ({ id: v.id || uid('h'), wd: Number(v.wd), from: v.from, to: v.to, kind: String(v.kind || '').slice(0, 30) })) : [],
+    sessions: Array.isArray(x.sessions) ? x.sessions.filter(v => v && /^\d{4}-\d{2}-\d{2}$/.test(v.date)).map(v => ({ id: v.id || uid('c'), date: v.date, title: String(v.title || 'Clase').slice(0, 120), rel: P.SESSION_LABEL[v.rel] ? v.rel : 'normal', why: String(v.why || '').slice(0, 160) })) : [],
+    attendance: { min: Number(x.attendance?.min) > 0 ? Math.min(100, Math.round(Number(x.attendance.min))) : null, missed: Array.isArray(x.attendance?.missed) ? [...new Set(x.attendance.missed.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort() : [] }
   };
 }
 
@@ -132,8 +140,12 @@ export function migrate(data) {
   s.settings = {
     srs: SR.normalizeSrs(st.srs || {}),
     heat: Array.isArray(st.heat) && st.heat.length === 3 && old >= V4 ? st.heat.map(Number) : base.settings.heat.slice(),
-    pomo: { ...DEFAULT_APP_SETTINGS.pomo, ...(st.pomo || {}) }
+    pomo: { ...DEFAULT_APP_SETTINGS.pomo, ...(st.pomo || {}) },
+    load: P.normalizeLoad(st.load || {})
   };
+  const iso = v => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+  s.term = { start: iso(data.term?.start), end: iso(data.term?.end) };
+  s.holidays = Array.isArray(data.holidays) ? data.holidays.filter(h => h && iso(h.from)).map(h => ({ id: h.id || uid('v'), from: h.from, to: iso(h.to) && h.to >= h.from ? h.to : h.from, name: String(h.name || 'Vacaciones').slice(0, 40) })) : [];
   s.subjects = Array.isArray(data.subjects) ? data.subjects.filter(x => x && x.id).map(normSubject) : [];
   s.exams = Array.isArray(data.exams) ? data.exams.filter(e => e && e.id && e.date).map(e => ({
     id: e.id, subjectId: e.subjectId, date: e.date, time: e.time || '', name: e.name || '',
@@ -199,10 +211,61 @@ export function eventsByTopic(s) {
   return m;
 }
 
+/** Nota objetivo que usa cada asignatura: la del próximo examen o, si no, la de la pestaña Notas. */
+export function targetGradeOf(s, sid, today) {
+  const ex = s.exams.filter(e => e.subjectId === sid && e.status !== 'archived' && e.date >= (today || '')).sort((a, b) => a.date.localeCompare(b.date))[0];
+  const g = ex?.target ?? s.grades?.[sid]?.target;
+  return g == null || g === '' || !Number.isFinite(Number(g)) ? null : Number(g);
+}
+export function offsetsOf(s, today) {
+  return new Map(s.subjects.map(x => [x.id, SR.gradeOffset(targetGradeOf(s, x.id, today))]));
+}
 /** Próximo repaso de cada tema, con los ajustes actuales. */
 export function scheduleOf(s, today) {
-  return SR.schedule({ topics: s.topics, events: eventsByTopic(s), exams: s.exams, settings: s.settings.srs, today });
+  return SR.schedule({ topics: s.topics, events: eventsByTopic(s), exams: s.exams, settings: s.settings.srs, today, offsets: offsetsOf(s, today) });
 }
+/** Agenda de todos los días (plan de cada asignatura y repasos). */
+export function agendaOf(s, today, sched = scheduleOf(s, today)) {
+  return P.buildAgenda({ subjects: s.subjects, topics: s.topics, events: eventsByTopic(s), exams: s.exams, settings: s.settings,
+    term: s.term, holidays: s.holidays, offsets: offsetsOf(s, today), sched, today });
+}
+
+/* ------------------------------------------------------------ plan y clases */
+export function savePlan(s, sid, patch) {
+  const x = subjectOf(s, sid); if (!x) return null;
+  x.plan = P.normalizePlan({ ...x.plan, ...patch });
+  return x.plan;
+}
+export function addSlot(s, sid, { wd, from, to, kind = '' }) {
+  const x = subjectOf(s, sid); if (!x) return null;
+  const sl = { id: uid('h'), wd: Number(wd), from, to, kind: String(kind).slice(0, 30) };
+  if (!(P.slotHours(sl) > 0) || !(sl.wd >= 0 && sl.wd <= 6)) return null;
+  x.slots.push(sl); x.slots.sort((a, b) => a.wd - b.wd || a.from.localeCompare(b.from));
+  return sl;
+}
+export function deleteSlot(s, sid, id) { const x = subjectOf(s, sid); if (x) x.slots = x.slots.filter(v => v.id !== id); }
+/** Sesiones del programa del profesor: sustituye las de las mismas fechas y añade las nuevas. */
+export function applySessions(s, sid, list) {
+  const x = subjectOf(s, sid); if (!x) return 0;
+  const dates = new Set(list.map(v => v.date));
+  x.sessions = [...x.sessions.filter(v => !dates.has(v.date)), ...list.map(v => ({ id: uid('c'), date: v.date, title: v.title, rel: v.rel, why: v.why || '' }))].sort((a, b) => a.date.localeCompare(b.date));
+  return list.length;
+}
+export function setSessionRel(s, sid, id, rel) { const v = subjectOf(s, sid)?.sessions.find(z => z.id === id); if (v && P.SESSION_LABEL[rel]) v.rel = rel; }
+export function deleteSession(s, sid, id) { const x = subjectOf(s, sid); if (x) x.sessions = x.sessions.filter(v => v.id !== id); }
+export function toggleMissed(s, sid, date) {
+  const x = subjectOf(s, sid); if (!x) return false;
+  const a = x.attendance.missed, i = a.indexOf(date);
+  if (i >= 0) { a.splice(i, 1); return false; }
+  a.push(date); a.sort(); return true;
+}
+export function addHoliday(s, { from, to, name }) {
+  if (!from) return null;
+  const h = { id: uid('v'), from, to: to && to >= from ? to : from, name: String(name || 'Vacaciones').slice(0, 40) };
+  s.holidays.push(h); s.holidays.sort((a, b) => a.from.localeCompare(b.from));
+  return h;
+}
+export function deleteHoliday(s, id) { s.holidays = s.holidays.filter(h => h.id !== id); }
 
 /* ------------------------------------------------------------- asignaturas */
 export function saveSubject(s, { id, name, color, kind, method, passes }) {
@@ -350,7 +413,14 @@ export function recordSession(s, { date, minutes = 0, subjectId = null, items = 
         id: uid('l'), date, at: at + i, minutes: each + (i === 0 ? mins - each * items.length : 0),
         subjectId: t?.subjectId || subjectId, topicId: it.topicId, kind: it.kind === 'learn' ? 'learn' : 'review', rating: Number(it.rating) || 3, sid
       });
-      if (t) { t.manualDue = null; for (const pid of it.passes || []) if ((subjectOf(s, t.subjectId)?.passes || []).some(v => v.id === pid)) t.passes[pid] = t.passes[pid] || date; }
+      if (t) {
+        t.manualDue = null;
+        const sj = subjectOf(s, t.subjectId);
+        for (const pid of it.passes || []) if ((sj?.passes || []).some(v => v.id === pid)) t.passes[pid] = t.passes[pid] || date;
+        // un repaso con todas las vueltas hechas cuenta como el paso «repasar»
+        const rp = P.reviewPassOf(sj);
+        if (rp && it.kind !== 'learn' && !P.nextPass(sj, t) && !(it.passes || []).length) t.passes[rp.id] = t.passes[rp.id] || date;
+      }
     });
   }
   s.log.push(...made);

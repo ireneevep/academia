@@ -1,6 +1,6 @@
 # Academia · repasos espaciados para iPhone
 
-Registras tus temas y lo difíciles que son. Cada vez que estudias o repasas uno, dices cómo te ha ido, y Academia te dice **cuándo** repasarlo según una curva del olvido. No organiza tu día ni calcula cuánto tardas: solo te dice qué toca repasar y cuándo.
+Registras tus temas, cómo los estudias (tus vueltas) y cuándo es el examen. Academia te dice **qué hacer cada día**: qué vuelta de qué tema y qué repasar, espaciado según una curva del olvido y repartido según tus clases, hasta llegar al examen. Cada vez que registras algo o te saltas un día, el plan se rehace solo. No calcula cuánto tardas: cuenta tareas, no horas.
 
 Es una web estática (PWA) sin servidor ni base de datos. Se instala en el iPhone desde Safari y funciona sin conexión. **Tus datos viven solo en tu dispositivo**: el repositorio contiene el código, nunca tus temas ni tus sesiones.
 
@@ -72,15 +72,75 @@ Cómo afecta a los repasos:
 
 Ten en cuenta que es **la opinión de Claude** con lo que le diste. Puede leer mal un archivo o equivocarse con la frecuencia en los exámenes. Revísalo y cámbialo en cada tema si no te cuadra.
 
+## Plan personalizado y agenda (v4.2)
+
+### Las vueltas también se espacian
+Antes, al registrar la lectura de un tema, la app ponía un «repaso». Ahora pone tu **siguiente vuelta** (por ejemplo «V2 · Esquemas») en el día que marca la curva del olvido. Mientras tanto, la app te pone la lectura de otros temas. Así avanzas a la par en todos. Cuando un tema termina sus vueltas, solo le quedan repasos. El paso «Repasar (espaciado)» no cuenta como vuelta: son esos repasos.
+
+### Ver plan personalizado
+En cada asignatura, pestaña **Plan**, eliges:
+- **cuándo empiezas**;
+- **cuántos días antes del examen quieres solo para repasar**;
+- el **orden de los temas**: por importancia (la que marcó Claude o tú), por el orden de la lista o automático;
+- si haces **vueltas escalonadas** (a la par) o **vueltas completas** (primero la vuelta 1 de todos, luego la 2…).
+
+Con la fecha del examen, la app coloca todas las vueltas de todos los temas entre ese día y el inicio de los días de repaso. En esos días, cada tema se repasa una vez y los de prioridad alta, dos. Verás:
+- el resumen: cuándo terminas las vueltas, los días de repaso y el examen;
+- **cómo llega cada tema** al examen, con cuántos repasos (los que empiezas antes, llegan con más);
+- el **día a día** hasta el examen.
+
+Si no da tiempo con el espaciado ideal, **lo comprime** (hasta un 20 %) y te dice cuánto. Si ni así cabe, te avisa de qué vueltas se quedan fuera y qué puedes cambiar. No inventa tiempo.
+
+### Días de repaso de cada asignatura
+Esos días son de esa asignatura: las demás no ponen vueltas. Sus repasos se apartan al primer día libre. Solo si eso los retrasara más de 2 días se queda como mucho uno (el más urgente).
+
+### Hoy, en dos segundos
+La pestaña Hoy enseña:
+- las **tareas de hoy** de todas las asignaturas, con las atrasadas primero;
+- tus **clases de hoy**, con lo que se explica, y un botón «¿Faltaste?»;
+- aviso la víspera de una **clase clave**;
+- si hoy es día de repaso de algún examen;
+- **la semana**.
+
+Al hacer una tarea, la app te dice cuál es la siguiente de ese tema.
+
+### Clases, vacaciones y carga
+- En Ajustes pones cuándo empiezan y acaban las clases, tus **vacaciones**, los días que no estudias y cuántas tareas te caben al día (4 por defecto).
+- En cada asignatura (pestaña **Clases**) pones su horario.
+- Un día con muchas horas de clase admite menos tareas: desde 4 h, cada 2 h más, una menos. Lo que no cabe se mueve a un día cercano.
+- **Asistencia**: marcas las faltas y, si hay un mínimo obligatorio, te dice cuántas te quedan.
+- **Programa de clases con Claude**: copias un prompt, lo pegas en Claude con el programa del profesor y Claude marca cada sesión como clave, normal o prescindible. Es su opinión con lo que le diste.
+
+Pediste que la app calculara si «te renta» ir a clase. No lo hago, porque no hay forma rigurosa de calcularlo con estos datos. En un metaanálisis con universitarios, la asistencia se relacionaba con las notas más que otros predictores habituales (Credé, Roth y Kieszczynka, 2010, *Review of Educational Research*). Es una correlación y no dice cuánto vale cada clase concreta. Por eso la app te informa y tú decides.
+
+### Nota objetivo
+La nota objetivo de la asignatura (la del próximo examen o, si no hay, la de Notas) mueve el % de repaso:
+- con un 7 no cambia;
+- con un 9, +3 puntos;
+- con un 10, +4,5;
+- con un 5, −3.
+
+Es una regla propia, no un dato medido: cuanto más detalle quieres dominar, antes repasas.
+
+### Lo que es heurística
+Todo esto son reglas sencillas y ajustables, no valores medidos:
+- el reparto del plan;
+- la compresión del espaciado;
+- la carga por horas de clase;
+- los dos repasos de los temas prioritarios;
+- el efecto de la nota objetivo.
+
+Las fechas lejanas del plan suponen que valoras «Normal». Si un tema te cuesta, sus vueltas se acercan.
+
 ## Pestañas
 
 | Pestaña | Qué hay |
 |---|---|
-| Hoy | Frase del día, anillo de repasos, cuenta atrás de exámenes, sobre de Biocromos, lista para repasar, lo hecho hoy y los próximos 7 días |
-| Calendario | Mes con los repasos de cada día; al tocar un día ves su lista |
-| Temas | Asignaturas → temas (con su curva, historial, «mover repaso» y prompts para Claude), exámenes y notas |
+| Hoy | Frase del día, anillo de tareas, días de repaso, cuenta atrás, sobre de Biocromos, clases de hoy, tareas de hoy, lo hecho y la semana |
+| Calendario | Mes con las tareas de cada día, días de repaso y vacaciones; al tocar un día ves sus tareas y clases |
+| Temas | Asignaturas → Temas, Plan, Progreso, Clases, Exámenes y Notas; cada tema con su curva, historial y próximo paso |
 | Progreso | Memoria (recuerdo estimado y previsión a 14 días), horas (calendario de calor), números, jardín y cromos |
-| Ajustes | Cómo se programan los repasos, pomodoro, umbrales del calendario de horas, copia de seguridad |
+| Ajustes | Repasos, tu semana (tareas al día, días libres), curso y vacaciones, pomodoro, calendario de horas, copia |
 
 ## El modelo, con honestidad
 
@@ -141,6 +201,12 @@ Al pasar de la v4 a la v4.1:
 - Las asignaturas sin pasos marcados reciben la combinación recomendada, que puedes cambiar.
 - Tus temas y repasos no cambian.
 
+Al pasar a la v4.2:
+
+- Ninguna asignatura tiene plan hasta que lo creas en su pestaña Plan.
+- Mientras tanto, la app te enseña la siguiente vuelta de cada tema empezado en lugar de «repaso».
+- La nota objetivo de tus exámenes empieza a contar en los repasos.
+
 En Ajustes → «Empezar de cero» puedes borrarlo todo menos los cromos.
 
 ## Estilo
@@ -158,13 +224,15 @@ Haz de vez en cuando una copia en Ajustes → «Guardar copia en Archivos».
 ## Desarrollo
 
 ```bash
-npm test          # pruebas del motor de repasos, la migración, las notas y los cromos
+npm test          # pruebas del motor de repasos, el plan, la migración, las notas y los cromos
 npm run serve     # http://localhost:8000
 ```
 
 | Archivo | Qué contiene |
 |---|---|
-| `js/srs.js` | Motor de repetición espaciada (curva, historial, agenda, examen) |
+| `js/srs.js` | Motor de repetición espaciada (curva, historial, examen, nota objetivo) |
+| `js/plan.js` | Plan personalizado y agenda: vueltas espaciadas, días de repaso, carga por clases, asistencia |
+| `js/study.js` | Perfil, técnicas y su evidencia, combinaciones, vueltas, prioridades con Claude |
 | `js/store.js` | Datos: IndexedDB con copia en localStorage, migración y registros |
 | `js/app.js` | Interfaz |
 | `js/rewards.js`, `js/grades.js`, `js/garden.js`, `js/coach.js` | Cromos, notas, plantas y prompts o frases |

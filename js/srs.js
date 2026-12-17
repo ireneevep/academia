@@ -51,9 +51,16 @@ export const DEFAULT_SRS = {
 /** La importancia de un tema (la que marques o la que proponga Claude) sube o baja su % de repaso. */
 export const IMP_TARGET = { alta: 0.04, media: 0, baja: -0.05 };
 const IMP_RANK = { alta: 0, media: 1, baja: 2 };
-/** Ajustes efectivos para un tema concreto (su importancia cambia el objetivo de retención). */
-export function topicCfg(cfg, topic) {
-  const off = IMP_TARGET[topic?.importance] || 0;
+/** La nota objetivo de la asignatura también mueve el % de repaso: con un 7 no cambia; con un 9 sube 3 puntos;
+    con un 5 baja 3. Es una regla propia (cuanto más detalle quieres dominar, antes repasas), no un dato medido. */
+export function gradeOffset(grade) {
+  const g = Number(grade);
+  if (grade == null || grade === '' || !Number.isFinite(g)) return 0;
+  return clamp(Math.round((g - 7) * 15) / 1000, -0.03, 0.045);
+}
+/** Ajustes efectivos para un tema concreto (su importancia y la nota objetivo cambian el objetivo de retención). */
+export function topicCfg(cfg, topic, extra = 0) {
+  const off = (IMP_TARGET[topic?.importance] || 0) + (extra || 0);
   return off ? { ...cfg, target: clamp(cfg.target + off, 0.7, 0.97) } : cfg;
 }
 
@@ -153,7 +160,7 @@ export function retentionAt(st, d) {
  * input: { topics, events (por tema: Map o objeto topicId → []), exams, settings, today }
  * Devuelve Map topicId → { st, due (día), dueDate, R (hoy), status, exam?, manual?, guarded? }
  */
-export function schedule({ topics, events, exams = [], settings, today }) {
+export function schedule({ topics, events, exams = [], settings, today, offsets = null }) {
   const cfg = normalizeSrs(settings);
   const T = toDay(today);
   const get = id => (events instanceof Map ? events.get(id) : events[id]) || [];
@@ -166,7 +173,7 @@ export function schedule({ topics, events, exams = [], settings, today }) {
   }
   for (const t of topics) {
     if (t.archived) continue;
-    const st = replay(t, get(t.id), topicCfg(cfg, t));
+    const st = replay(t, get(t.id), topicCfg(cfg, t, offsets?.get?.(t.subjectId) || 0));
     if (!st) { out.set(t.id, { st: null, status: 'nuevo', due: null, dueDate: null, R: null }); continue; }
     let due = st.due, manual = false, guarded = false;
     // repaso movido a mano: vale hasta la siguiente sesión
@@ -228,8 +235,8 @@ export function previewIntervals(settings, { difficulty = 'media', learn = 3, ra
 }
 
 /** Qué pasaría con cada valoración (para enseñarlo antes de elegir). */
-export function whatIf(topic, events, settings, date, kind = 'review') {
-  const cfg = topicCfg(normalizeSrs(settings), topic);
+export function whatIf(topic, events, settings, date, kind = 'review', extra = 0) {
+  const cfg = topicCfg(normalizeSrs(settings), topic, extra);
   const out = {};
   for (const r of RATINGS) {
     const st = replay(topic, [...events, { date, kind, rating: r, at: Date.now() }], cfg);

@@ -7,14 +7,15 @@ import * as G from './garden.js';
 import * as Gr from './grades.js';
 import * as R from './rewards.js';
 import * as St from './study.js';
+import * as P from './plan.js';
 
-const VERSION = '4.1.1';
+const VERSION = '4.2.0';
 let state = null;
 let today = S.todayISO();
 const ui = {
   view: 'hoy', stack: [], subjectId: null, topicId: null, subTab: 'temas',
   calOffset: 0, calDate: null, prog: 'memoria', heat: 'mes', heatOffset: 0, stats: 'mes', statsOffset: 0,
-  study: null, rewardQueue: [], sheet: null, timerCtx: null, sched: new Map(), animate: false
+  study: null, rewardQueue: [], sheet: null, timerCtx: null, sched: new Map(), agenda: null, nextTask: new Map(), animate: false
 };
 
 const $ = s => document.querySelector(s);
@@ -97,8 +98,15 @@ async function init() {
   registerSW();
 }
 
-async function commit(msg, action) {
+/** Recalcula repasos, plan y agenda (se hace en cada cambio: así el plan se adapta solo). */
+function refresh() {
   ui.sched = S.scheduleOf(state, today);
+  ui.agenda = S.agendaOf(state, today, ui.sched);
+  ui.nextTask = new Map();
+  for (const d of [...ui.agenda.byDay.keys()].sort((a, b) => a - b)) for (const k of ui.agenda.byDay.get(d)) if (!ui.nextTask.has(k.tid)) ui.nextTask.set(k.tid, k);
+}
+async function commit(msg, action) {
+  refresh();
   const won = R.checkRewards(state.rewards, rewardCtx());
   await S.save(state);
   render();
@@ -121,7 +129,7 @@ function setTop(title, { back = false, actions = '' } = {}) {
 }
 
 function render() {
-  ui.sched = S.scheduleOf(state, today);
+  refresh();
   const v = ui.view;
   let html = '';
   if (v === 'onb') html = viewOnboarding();
@@ -157,18 +165,6 @@ function back() {
 }
 
 /* ------------------------------------------------------- datos de la vista */
-/** Repasos pendientes hasta hoy (incluidos los atrasados), del más atrasado al más reciente. */
-function dueNow() {
-  const T = SR.toDay(today);
-  const out = [];
-  for (const t of state.topics) {
-    const x = ui.sched.get(t.id);
-    if (!x || !x.st || x.due > T) continue;
-    out.push({ t, x });
-  }
-  const ir = t => ({ alta: 0, media: 1, baja: 2 })[t.importance] ?? 1;
-  return out.sort((a, b) => a.x.due - b.x.due || ir(a.t) - ir(b.t) || a.x.R - b.x.R);
-}
 const doneToday = () => state.log.filter(l => l.date === today && l.topicId && l.rating).sort((a, b) => (b.at || 0) - (a.at || 0));
 
 /* ---------------------------------------------------------------- HOY */
@@ -181,43 +177,34 @@ function viewHoy() {
   if (!state.subjects.length) {
     return h + `<div class="card empty hero-empty"><span class="big-emoji" aria-hidden="true">🧠</span><b>Empieza por una asignatura</b><p>Añade sus temas y, cada vez que estudies uno, dime cómo de difícil te resultó. Yo te digo cuándo repasarlo para no olvidarlo.</p><button class="btn" data-act="new-subject">Añadir asignatura</button></div>`;
   }
-  const due = dueNow(), done = doneToday();
-  const total = due.length + new Set(done.filter(l => l.kind === 'review').map(l => l.topicId)).size;
-  const nDone = total - due.length;
-  const late = due.filter(o => o.x.due < SR.toDay(today)).length;
-  const frac = total ? nDone / total : 1;
+  const T = SR.toDay(today);
+  const tasks = ui.agenda.byDay.get(T) || [], done = doneToday();
+  const doneN = new Set([...done.map(l => l.topicId), ...state.topics.filter(t => Object.values(t.passes || {}).includes(today)).map(t => t.id)]).size;
+  const total = tasks.length + doneN;
+  const late = tasks.filter(k => k.late).length;
+  const frac = total ? doneN / total : 1;
+  const n = tasks.length;
   h += `<section class="card ring-card">
-    <div class="pring${frac ? '' : ' zero'}"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="50" class="pr-bg"/><circle cx="60" cy="60" r="50" class="pr-fg" pathLength="100" stroke-dasharray="${(frac * 100).toFixed(1)} 100"/></svg><span><b>${due.length}</b><small>${due.length === 1 ? 'repaso' : 'repasos'}</small></span></div>
-    <div class="rc-txt"><h2>${due.length ? (due.length === 1 ? 'Te queda un repaso' : `Te quedan ${due.length} repasos`) : total ? '¡Repasos del día hechos!' : 'Hoy no toca repasar'}</h2>
-    <p>${due.length ? `${nDone ? `${nDone} hecho${nDone === 1 ? '' : 's'} · ` : ''}${late ? `<span class="late">${late} atrasado${late === 1 ? '' : 's'}</span>` : 'todos de hoy'}` : total ? 'Tu memoria te lo agradece. Puedes estudiar algo nuevo.' : 'Aprovecha para estudiar un tema nuevo.'}</p>
+    <div class="pring${frac ? '' : ' zero'}"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="50" class="pr-bg"/><circle cx="60" cy="60" r="50" class="pr-fg" pathLength="100" stroke-dasharray="${(frac * 100).toFixed(1)} 100"/></svg><span><b>${n}</b><small>${n === 1 ? 'tarea' : 'tareas'}</small></span></div>
+    <div class="rc-txt"><h2>${n ? (n === 1 ? 'Te queda una tarea' : `Te quedan ${n} tareas`) : total ? '¡Hecho por hoy!' : 'Hoy no hay nada planificado'}</h2>
+    <p>${n ? `${doneN ? `${doneN} hecha${doneN === 1 ? '' : 's'} · ` : ''}${late ? `<span class="late">${late} atrasada${late === 1 ? '' : 's'}</span>` : 'todo de hoy'}` : total ? 'Tu memoria te lo agradece.' : state.subjects.some(x => !ui.agenda.info.get(x.id)?.active) ? 'Crea el plan de tus asignaturas y te diré qué hacer cada día.' : 'Disfruta del día.'}</p>
     <button class="btn small tint" data-act="study">${icon('book', 18)} Registrar estudio</button></div></section>`;
+  h += reservedBanner(T);
   h += countdownCard();
-  h += gameStrip(due.length, done.length);
-  if (due.length) {
-    h += `<h2 class="sh">Para repasar</h2><div class="list glass-list">${due.map(({ t, x }) => dueRow(t, x)).join('')}</div>`;
-  }
+  h += gameStrip(n, done.length);
+  h += planWarnings();
+  h += classesToday(T);
+  if (n) h += `<h2 class="sh">Para hoy</h2><div class="list glass-list">${tasks.map(k => taskRow(k)).join('')}</div>`;
   if (done.length) {
     h += `<h2 class="sh">Hecho hoy</h2><div class="list glass-list">${done.map(l => doneRow(l)).join('')}</div>`;
   }
-  // próximos días
   h += advanceSection();
-  const fc = SR.forecast(ui.sched, SR.addDays(today, 1), SR.addDays(today, 7));
-  const nNew = state.topics.filter(t => !t.archived && !ui.sched.get(t.id)?.st).length;
-  h += `<h2 class="sh">Próximos días</h2><div class="week">${Array.from({ length: 7 }, (_, i) => {
-    const dd = SR.addDays(today, i + 1), n = fc.get(dd) || 0;
-    return `<button class="wday${n ? ' on' : ''}" data-act="cal-go" data-date="${dd}"><small>${DSHORT[SR.weekday(SR.toDay(dd))]}</small><b>${parts(dd)[2]}</b><i>${n || ''}</i></button>`;
-  }).join('')}</div>`;
-  if (nNew) h += `<p class="hint">${nNew} tema${nNew === 1 ? '' : 's'} sin estudiar todavía. Cuando estudies uno, regístralo y empezará su curva.</p>`;
+  h += `<h2 class="sh">Esta semana</h2>${weekStrip(T + 1, 7)}`;
+  const noPlan = state.subjects.filter(x => !ui.agenda.info.get(x.id)?.active && ui.agenda.info.get(x.id)?.exam && S.topicsOfSubject(state, x.id).length);
+  if (noPlan.length) h += `<div class="card plancta"><b class="ct">Organiza el examen</b><p class="mut small">Estas asignaturas tienen examen pero aún no tienen plan. Con él te digo qué vuelta o repaso hacer cada día.</p><div class="chips">${noPlan.map(x => `<button class="schip" data-act="open-subject" data-id="${x.id}" data-tab="plan" style="--c:${esc(x.color)}"><i></i>${esc(x.name)}</button>`).join('')}</div></div>`;
   return h;
 }
 
-function dueRow(t, x) {
-  const s = subjOf(t.subjectId);
-  const late = SR.toDay(today) - x.due;
-  return `<button class="trow" data-act="review" data-id="${t.id}" style="--c:${esc(s.color)}">
-    <i class="tdot"></i><span class="tl"><b>${impMark(t)}${esc(t.name)}</b><small>${esc(s.name)} · ${late > 0 ? `<span class="late">atrasado ${late === 1 ? '1 día' : `${late} días`}</span>` : 'toca hoy'}${x.guarded ? ' · antes del examen' : ''}</small></span>
-    <span class="rchip ${retClass(x.R)}" title="Recuerdo estimado">${pct(x.R)}</span>${chev(1)}</button>`;
-}
 function doneRow(l) {
   const t = S.topicOf(state, l.topicId); if (!t) return '';
   const s = subjOf(t.subjectId), x = ui.sched.get(t.id);
@@ -267,7 +254,7 @@ function viewCalendario() {
   const mi = (m0 - 1) + ui.calOffset, y = y0 + Math.floor(mi / 12), m = ((mi % 12) + 12) % 12;
   const first = `${y}-${String(m + 1).padStart(2, '0')}-01`;
   const f = SR.toDay(first), start = f - SR.weekday(f), T = SR.toDay(today);
-  const fc = SR.forecast(ui.sched, today, SR.addDays(today, 400));
+  const fc = new Map([...ui.agenda.byDay].map(([d, l]) => [SR.fromDay(d), l.length]));
   const doneBy = S.eventsByDay(state);
   const examsBy = new Map();
   for (const e of S.activeExams(state)) { if (!examsBy.has(e.date)) examsBy.set(e.date, []); examsBy.get(e.date).push(e); }
@@ -280,15 +267,17 @@ function viewCalendario() {
     const past = dd < T;
     const n = past ? (doneBy.get(d) || []).length : fc.get(d) || 0;
     const ex = examsBy.get(d) || [];
-    cells += `<button class="cd${d === today ? ' now' : ''}${d === sel ? ' sel' : ''}${past ? ' past' : ''}${ex.length ? ' exam' : ''}" data-act="cal-day" data-date="${d}" ${ex.length ? `style="--c:${esc(subjOf(ex[0].subjectId).color)}"` : ''}>
+    const rs = past ? [] : ui.agenda.reserved.get(dd) || [], hol = P.holidayOn(state.holidays, dd);
+    const cc = ex.length ? subjOf(ex[0].subjectId).color : rs.length ? subjOf(rs[0]).color : null;
+    cells += `<button class="cd${d === today ? ' now' : ''}${d === sel ? ' sel' : ''}${past ? ' past' : ''}${ex.length ? ' exam' : ''}${rs.length ? ' resv' : ''}${hol ? ' hol' : ''}" data-act="cal-day" data-date="${d}" ${cc ? `style="--c:${esc(cc)}"` : ''}>
       <span>${parts(d)[2]}</span>${n ? `<i class="${past ? 'ok' : 'due'}">${past ? '✓' : ''}${n}</i>` : ex.length ? '<i class="ex">●</i>' : ''}</button>`;
   }
-  let h = `<h1 class="lt">Calendario</h1><p class="lsub">Cuándo te toca repasar cada tema</p>
+  let h = `<h1 class="lt">Calendario</h1><p class="lsub">Qué toca cada día: vueltas, repasos y exámenes</p>
     <div class="card cal"><div class="hhead"><b>${cap1(MONTHS[m])} ${y}</b><span class="row-gap"><button class="icon-btn" data-act="cal-nav" data-d="-1" aria-label="Mes anterior">${chev(-1)}</button><button class="icon-btn" data-act="cal-nav" data-d="0" aria-label="Volver a hoy">Hoy</button><button class="icon-btn" data-act="cal-nav" data-d="1" aria-label="Mes siguiente">${chev(1)}</button></span></div>
     <div class="mhead">${DSHORT.map(x => `<span>${x}</span>`).join('')}</div><div class="cgrid">${cells}</div>
-    <div class="clegend"><span><i class="due"></i>repasos que tocan</span><span><i class="ok"></i>hechos</span><span><i class="ex"></i>examen</span></div></div>`;
+    <div class="clegend"><span><i class="due"></i>tareas</span><span><i class="ok"></i>hechas</span><span><i class="ex"></i>examen</span><span><i class="rv"></i>solo repaso</span></div></div>`;
   h += calDayDetail(sel);
-  h += `<p class="hint">En el futuro solo se ve el <b>próximo</b> repaso de cada tema: el siguiente depende de cómo te vaya en ese.</p>`;
+  h += `<p class="hint">Las asignaturas con plan muestran todos sus días. Las que no lo tienen, solo el <b>próximo</b> repaso de cada tema.</p>`;
   return h;
 }
 
@@ -304,15 +293,14 @@ function calDayDetail(d) {
     if (!body) body = `<div class="row"><span class="rl mut">Nada registrado este día</span></div>`;
     if (mins) body += `<div class="row"><span class="rl">Tiempo de estudio</span><b>${fmtMin(mins)}</b></div>`;
   } else {
-    const list = state.topics.map(t => ({ t, x: ui.sched.get(t.id) })).filter(o => o.x?.st && (dd === T ? o.x.due <= T : o.x.due === dd)).sort((a, b) => a.x.due - b.x.due);
-    body += list.map(({ t, x }) => {
-      if (dd === T) return dueRow(t, x);
-      const s = subjOf(t.subjectId);
-      const R = SR.retrievability(dd - x.st.last, x.st.S);
-      return `<button class="trow" data-act="topic" data-id="${t.id}" style="--c:${esc(s.color)}"><i class="tdot"></i><span class="tl"><b>${esc(t.name)}</b><small>${esc(s.name)}${x.manual ? ' · movido a mano' : x.guarded ? ' · antes del examen' : ''}</small></span><span class="rchip ${retClass(R)}" title="Recuerdo estimado ese día">${pct(R)}</span>${chev(1)}</button>`;
-    }).join('');
+    const rs = ui.agenda.reserved.get(dd) || [], hol = P.holidayOn(state.holidays, dd);
+    if (rs.length) body += `<div class="row"><span class="rl"><b>Solo repaso de ${esc(rs.map(x => subjOf(x).name).join(' y '))}</b><small>Días para preparar el examen</small></span></div>`;
+    if (hol) body += `<div class="row"><span class="rl">🌴 ${esc(hol.name)}<small>Sin clase</small></span></div>`;
+    const cls = P.classesOn(state.subjects, state.term, state.holidays, dd);
+    if (cls.length) body += `<div class="row"><span class="rl">Clases: ${num(cls.reduce((a, c) => a + c.hours, 0), 1)} h<small>${cls.map(c => { const v = (c.subject.sessions || []).find(z => z.date === d); return `${esc(c.slot.from)} ${esc(c.subject.name)}${v ? ` (${esc(v.title)}${v.rel === 'clave' ? ', clave' : v.rel === 'prescindible' ? ', prescindible' : ''})` : ''}`; }).join(' · ')}</small></span></div>`;
+    body += (ui.agenda.byDay.get(dd) || []).map(k => taskRow(k)).join('');
     if (dd === T) body += doneToday().map(l => doneRow(l)).join('');
-    if (!body) body = `<div class="row"><span class="rl mut">Nada que repasar este día 🌿</span></div>`;
+    if (!body) body = `<div class="row"><span class="rl mut">Nada planificado este día 🌿</span></div>`;
   }
   return h + `<div class="list glass-list">${body}</div>`;
 }
@@ -322,8 +310,9 @@ function subjectSummary(sid) {
   const ts = S.topicsOfSubject(state, sid);
   const st = ts.map(t => ui.sched.get(t.id)).filter(x => x?.st);
   const T = SR.toDay(today);
+  const todayN = (ui.agenda.byDay.get(T) || []).filter(k => k.sid === sid).length;
   return {
-    n: ts.length, studied: st.length, due: st.filter(x => x.due <= T).length,
+    n: ts.length, studied: st.length, due: todayN,
     avg: st.length ? st.reduce((a, x) => a + x.R, 0) / st.length : null,
     next: st.filter(x => x.due > T).sort((a, b) => a.due - b.due)[0]?.dueDate || null
   };
@@ -339,7 +328,7 @@ function viewTemas() {
     const ex = S.activeExams(state).filter(e => e.subjectId === s.id && e.date >= today).sort((a, b) => a.date.localeCompare(b.date))[0];
     h += `<button class="scard" data-act="open-subject" data-id="${s.id}" style="--c:${esc(s.color)}"><span class="sblob" aria-hidden="true"></span>
       <span class="stop"><b>${esc(s.name)}</b>${x.avg != null ? `<span class="rchip ${retClass(x.avg)}">${pct(x.avg)}</span>` : ''}</span>
-      <span class="smeta">${x.n ? `${x.studied}/${x.n} temas estudiados` : 'Sin temas'}${x.due ? ` · <b class="late">${x.due} por repasar</b>` : x.next ? ` · próximo repaso ${rel(x.next)}` : ''}</span>
+      <span class="smeta">${x.n ? `${x.studied}/${x.n} temas estudiados` : 'Sin temas'}${x.due ? ` · <b class="late">${x.due} para hoy</b>` : ''}</span>
       ${progressLine(s)}
       <span class="bar"><i style="width:${x.n ? x.studied / x.n * 100 : 0}%"></i></span>
       ${ex ? `<span class="sexam">📝 Examen ${rel(ex.date)} · ${dshort(ex.date)}</span>` : ''}</button>`;
@@ -355,7 +344,9 @@ function viewAsignatura() {
   const x = subjectSummary(s.id);
   let h = `<header class="shero" style="--c:${esc(s.color)}"><h1 class="lt"><i class="subjdot"></i>${esc(s.name)}</h1>
     <p class="lsub">${x.n} tema${x.n === 1 ? '' : 's'} · ${x.studied} estudiado${x.studied === 1 ? '' : 's'}${x.avg != null ? ` · recuerdo medio ${pct(x.avg)}` : ''}</p></header>`;
-  h += `<div class="seg big" role="group">${[['temas', 'Temas'], ['progreso', 'Progreso'], ['examen', 'Exámenes'], ['notas', 'Notas']].map(([k, l]) => `<button data-act="subtab" data-v="${k}" aria-pressed="${ui.subTab === k}">${l}</button>`).join('')}</div>`;
+  h += `<div class="seg big scroll" role="group">${[['temas', 'Temas'], ['plan', 'Plan'], ['progreso', 'Progreso'], ['clases', 'Clases'], ['examen', 'Exámenes'], ['notas', 'Notas']].map(([k, l]) => `<button data-act="subtab" data-v="${k}" aria-pressed="${ui.subTab === k}">${l}</button>`).join('')}</div>`;
+  if (ui.subTab === 'plan') return h + subjectPlan(s);
+  if (ui.subTab === 'clases') return h + subjectClasses(s);
   if (ui.subTab === 'examen') return h + subjectExams(s);
   if (ui.subTab === 'notas') return h + subjectGrades(s);
   if (ui.subTab === 'progreso') return h + subjectProgress(s);
@@ -378,9 +369,10 @@ function topicRow(t, s) {
   let meta, chip = '';
   if (!x?.st) meta = 'Sin estudiar';
   else {
-    meta = x.due <= T ? `<span class="late">${x.due < T ? `Repaso atrasado ${T - x.due} d` : 'Repaso hoy'}</span>` : `Próximo repaso ${rel(x.dueDate)}`;
+    meta = nextTaskText(t) || 'Al día';
     chip = `<span class="rchip ${retClass(x.R)}">${pct(x.R)}</span>`;
   }
+  if (!x?.st && ui.nextTask.get(t.id)) meta = `Sin estudiar · ${nextTaskText(t)}`;
   return `<button class="trow" data-act="topic" data-id="${t.id}" style="--c:${esc(s.color)}"><i class="tdot${x?.st ? '' : ' hollow'}"></i>
     <span class="tl"><b>${impMark(t)}${esc(t.name)}</b><small><span class="dchip d-${t.difficulty}">${SR.DIFF_LABEL[t.difficulty]}</span> ${meta}${s.passes?.length ? ` · ${s.passes.filter(v => t.passes?.[v.id]).length}/${s.passes.length} pasos` : ''}</small></span>${chip}${chev(1)}</button>`;
 }
@@ -416,10 +408,11 @@ function viewTema() {
   const dueTxt = x.due <= T ? (x.due < T ? `Atrasado ${T - x.due} día${T - x.due === 1 ? '' : 's'}` : 'Hoy') : cap1(rel(x.dueDate));
   h += `<div class="tiles">
     <div class="tile"><small>Recuerdo hoy</small><b class="${retClass(x.R)}">${pct(x.R)}</b><span>estimado</span></div>
-    <div class="tile"><small>Próximo repaso</small><b>${dueTxt}</b><span>${dshort(x.dueDate)}${x.manual ? ' · a mano' : x.guarded ? ' · por el examen' : ''}</span></div>
+    ${ui.nextTask.get(t.id) ? (() => { const k = ui.nextTask.get(t.id); return `<div class="tile"><small>Próximo paso</small><b>${k.day <= T ? 'Hoy' : cap1(rel(SR.fromDay(k.day)))}</b><span>${esc(taskLabel(k))}</span></div>`; })() : `<div class="tile"><small>Próximo repaso</small><b>${dueTxt}</b><span>${dshort(x.dueDate)}${x.manual ? ' · a mano' : x.guarded ? ' · por el examen' : ''}</span></div>`}
     <div class="tile"><small>Estabilidad</small><b>${st.S < 10 ? num(st.S, 1) : Math.round(st.S)} d</b><span>hasta bajar al 90 %</span></div>
     <div class="tile"><small>Repasos</small><b>${st.reps}</b><span>${st.lapses ? `${st.lapses} olvido${st.lapses === 1 ? '' : 's'}` : 'sin olvidos'}</span></div></div>`;
-  h += `<div class="row-gap act-row"><button class="btn" data-act="review" data-id="${t.id}">${icon('review', 18)} Repasar</button><button class="btn sec" data-act="move-due" data-id="${t.id}">${icon('cal', 18)} Mover repaso</button></div>`;
+  const nk = ui.nextTask.get(t.id);
+  h += `<div class="row-gap act-row"><button class="btn" data-act="task" data-id="${t.id}" data-p="${nk?.passId || ''}">${icon('review', 18)} ${nk?.kind === 'pass' ? esc(subjOf(t.subjectId).passes.find(v => v.id === nk.passId)?.name || 'Hacer') : 'Repasar'}</button><button class="btn sec" data-act="move-due" data-id="${t.id}">${icon('cal', 18)} Mover repaso</button></div>`;
   h += `<div class="card"><b class="ct">Curva del olvido</b>${topicChart(t, x, s)}<p class="mut small">Cada punto es una sesión: el recuerdo vuelve a 100 % y la curva baja más despacio. La línea discontinua es el ${pct(target())}: cuando la curva llega ahí, toca repasar.</p></div>`;
   h += `<div class="card"><b class="ct">Repasar con Claude</b><p class="mut small">Recuperar de memoria (antes de mirar los apuntes) es lo que más fija. Copia un prompt, pégalo en Claude con tus apuntes y valora el repaso al terminar.</p><div class="pgrid">${C.REVIEW_PROMPTS.map(k => `<button class="pchip" data-act="prompt" data-k="${k}" data-id="${t.id}">${icon('copy', 16)} ${C.PROMPT_LABEL[k]}</button>`).join('')}</div></div>`;
   h += subsCard(t);
@@ -471,10 +464,9 @@ function memorySection() {
     <div class="tile"><small>Recordados (30 días)</small><b>${recent.recall != null ? pct(recent.recall) : '–'}</b><span>${recent.reviews} repasos</span></div>
     <div class="tile"><small>Atrasados</small><b class="${late ? 'low' : ''}">${late}</b><span>${late ? 'repásalos primero' : 'al día 👏'}</span></div></div>`;
   // previsión 14 días
-  const fc = SR.forecast(ui.sched, today, SR.addDays(today, 13));
-  const vals = Array.from({ length: 14 }, (_, i) => fc.get(SR.addDays(today, i)) || 0);
+  const vals = Array.from({ length: 14 }, (_, i) => (ui.agenda.byDay.get(SR.toDay(today) + i) || []).length);
   const mx = Math.max(1, ...vals);
-  h += `<div class="card"><b class="ct">Repasos de las próximas 2 semanas</b><div class="fcast">${vals.map((v, i) => { const d = SR.addDays(today, i); return `<div class="fc" data-tip="${esc(cap1(dlong(d)))}: ${v} repaso${v === 1 ? '' : 's'}${i === 0 ? ' (con los atrasados)' : ''}"><b>${v || ''}</b><span><i style="height:${v ? Math.max(6, v / mx * 100) : 0}%"></i></span><small>${i === 0 ? 'hoy' : DSHORT[SR.weekday(SR.toDay(d))]}</small></div>`; }).join('')}</div><p class="tipline" aria-live="polite">Solo el próximo repaso de cada tema.</p></div>`;
+  h += `<div class="card"><b class="ct">Tareas de las próximas 2 semanas</b><div class="fcast">${vals.map((v, i) => { const d = SR.addDays(today, i); return `<div class="fc" data-tip="${esc(cap1(dlong(d)))}: ${v} tarea${v === 1 ? '' : 's'}${i === 0 ? ' (con las atrasadas)' : ''}"><b>${v || ''}</b><span><i style="height:${v ? Math.max(6, v / mx * 100) : 0}%"></i></span><small>${i === 0 ? 'hoy' : DSHORT[SR.weekday(SR.toDay(d))]}</small></div>`; }).join('')}</div><p class="tipline" aria-live="polite">Vueltas y repasos del plan.</p></div>`;
   for (const s of state.subjects) {
     const rows = st.filter(o => o.t.subjectId === s.id);
     if (!rows.length) continue;
@@ -721,7 +713,7 @@ function viewAjustes() {
   h += `<h2 class="sh">Cómo se programan los repasos</h2><div class="seg big" role="group"><button data-act="srs-mode" data-v="curva" aria-pressed="${c.mode === 'curva'}">Curva del olvido</button><button data-act="srs-mode" data-v="pasos" aria-pressed="${c.mode === 'pasos'}">Intervalos fijos</button></div>`;
   if (c.mode === 'curva') {
     h += `<div class="list">${stepRow(`Repasar cuando el recuerdo baje al<small>Más alto = repasos más frecuentes y más seguros</small>`, 'srs.target', 0.05, pct(c.target))}</div>
-      <p class="hint">Se adapta a cada tema: cuanto mejor lo recuerdas, más se espacian los repasos.</p>`;
+      <p class="hint">Se adapta a cada tema: cuanto mejor lo recuerdas, más se espacian los repasos. Además lo mueven la prioridad de cada tema y la <b>nota objetivo</b> de la asignatura: con un 7 no cambia, con un 9 sube 3 puntos, con un 5 baja 3.</p>`;
   } else {
     h += `<div class="card"><label class="field" style="margin-top:0"><span>Días entre repasos (separados por comas)</span><input class="inp" data-srs-steps value="${esc(c.steps.join(', '))}" inputmode="text"></label>
       <p class="mut small" style="margin-top:8px">Al estudiar un tema empiezas en el primero. En cada repaso: <b>Bien</b> → siguiente · <b>Fácil</b> → te saltas uno · <b>Me costó</b> → repites el mismo · <b>No lo recordaba</b> → vuelves al primero. Al llegar al último, se repite.</p></div>`;
@@ -745,6 +737,16 @@ function viewAjustes() {
       <p class="mut small">Repasar cuando ya se te había olvidado algo (sin olvidarlo del todo) multiplica algo más; repasar muy pronto, algo menos.</p>
       <div class="actions"><button class="btn sec wide" data-act="srs-reset">Restablecer valores</button></div></details>`;
   }
+  const L = state.settings.load;
+  h += `<h2 class="sh">Tu semana</h2><div class="list">
+    ${stepRow('Tareas que te caben al día<small>Vueltas o repasos de un tema. El plan no pone más</small>', 'load.perDay', 1, `${L.perDay}`)}
+    ${stepRow('Menos tareas con muchas clases<small>Desde estas horas de clase, cada 2 h más cabe una tarea menos</small>', 'load.heavyFrom', 1, `${L.heavyFrom} h`)}</div>
+    <div class="card"><b class="ct">Días que no estudias</b><div class="chips">${DAYS.map((d, i) => `<button class="schip" data-act="off-day" data-v="${i}" aria-pressed="${L.offDays.includes(i)}">${cap1(d.slice(0, 3))}</button>`).join('')}</div><p class="mut small">Esos días el plan no pone vueltas ni repasos (los días de repaso antes de un examen sí cuentan).</p></div>
+    <h2 class="sh">Curso y vacaciones</h2><div class="card"><div class="two"><label class="field" style="margin-top:0"><span>Empiezan las clases</span><input class="inp" type="date" data-term="start" value="${esc(state.term.start || '')}"></label><label class="field" style="margin-top:0"><span>Acaban</span><input class="inp" type="date" data-term="end" value="${esc(state.term.end || '')}"></label></div>
+    <p class="mut small">Con esto y el horario de cada asignatura (pestaña Clases) sé qué días tienes clase y cuántas horas.</p></div>
+    ${state.holidays.length ? `<div class="list">${state.holidays.map(v => `<div class="row"><span class="rl"><b>🌴 ${esc(v.name)}</b><small>${v.to !== v.from ? `del ${dmed(v.from)} al ${dmed(v.to)}` : dmed(v.from)}</small></span><button class="gx" data-act="hol-del" data-id="${v.id}" aria-label="Quitar">×</button></div>`).join('')}</div>` : ''}
+    <div class="card"><b class="ct">Añadir vacaciones o días sin clase</b><div class="two"><label class="field" style="margin-top:0"><span>Desde</span><input class="inp" type="date" id="holFrom"></label><label class="field" style="margin-top:0"><span>Hasta</span><input class="inp" type="date" id="holTo"></label></div>
+    <div class="addrow"><input class="inp" id="holName" placeholder="Navidad, Semana Santa, puente…" maxlength="40"><button class="btn small" data-act="hol-add">Añadir</button></div></div>`;
   h += `<h2 class="sh">Pomodoro</h2><div class="list">
     ${stepRow('Concentración', 'pomo.work', 5, `${st.pomo.work} min`)}
     ${stepRow('Descanso', 'pomo.brk', 1, `${st.pomo.brk} min`)}
@@ -776,6 +778,12 @@ function setStep(k, d) {
     h[i] = Math.max(0.5, Math.min(16, h[i] + d));
     for (let j = 1; j < 3; j++) if (h[j] <= h[j - 1]) { if (j > i) h[j] = h[j - 1] + 0.5; else h[j - 1] = Math.max(0.5, h[j] - 0.5); }
     st.heat = h; S.save(state); render(); return;
+  }
+  if (k.startsWith('load.')) {
+    const f = k.slice(5), L = st.load;
+    if (f === 'perDay') L.perDay = Math.max(1, Math.min(12, L.perDay + d));
+    if (f === 'heavyFrom') L.heavyFrom = Math.max(1, Math.min(10, L.heavyFrom + d));
+    return commit('Plan recalculado');
   }
   if (k.startsWith('srs.')) {
     const f = k.slice(4), c = st.srs;
@@ -822,9 +830,160 @@ function progressLine(s) {
 }
 
 function advanceSection() {
-  const rows = state.subjects.filter(s => s.method !== 'libre').map(s => ({ s, pr: St.progressOf(s, S.topicsOfSubject(state, s.id)) })).filter(o => o.pr.next);
+  const rows = state.subjects.filter(s => s.method !== 'libre' && !ui.agenda.info.get(s.id)?.active).map(s => ({ s, pr: St.progressOf(s, S.topicsOfSubject(state, s.id)) })).filter(o => o.pr.next);
   if (!rows.length) return '';
   return `<h2 class="sh">Para avanzar</h2><div class="list glass-list">${rows.map(({ s, pr }) => `<button class="trow" data-act="open-subject" data-id="${s.id}" data-tab="progreso" style="--c:${esc(s.color)}"><i class="tdot hollow"></i><span class="tl"><b>${esc(pr.next.pass.name)} · ${impMark(pr.next.topic)}${esc(pr.next.topic.name)}</b><small>${esc(s.name)}${s.method === 'vueltas' ? ` · vuelta ${pr.round + 1} de ${pr.passes}` : ''} · ${pct(pr.frac)} hecho</small></span>${chev(1)}</button>`).join('')}</div>`;
+}
+
+
+/* ------------------------------------------------------- AGENDA Y PLAN */
+function taskLabel(k, short = false) {
+  const s = subjOf(k.sid);
+  if (k.kind === 'pass') return P.stepLabel(s, k.passId);
+  return k.kind === 'final' ? (short ? 'Repaso final' : 'Repaso para el examen') : 'Repaso';
+}
+function taskRow(k, { when = false } = {}) {
+  const t = S.topicOf(state, k.tid); if (!t) return '';
+  const s = subjOf(k.sid), x = ui.sched.get(t.id), T = SR.toDay(today);
+  const late = k.late ? T - (k.ideal ?? T) : 0;
+  return `<button class="trow" data-act="task" data-id="${t.id}" data-p="${k.passId || ''}" style="--c:${esc(s.color)}"><i class="tdot${k.kind === 'pass' ? ' hollow' : ''}"></i>
+    <span class="tl"><b>${impMark(t)}${esc(t.name)}</b><small><span class="klabel k-${k.kind}">${esc(taskLabel(k))}</span> ${esc(s.name)}${when ? ` · ${rel(SR.fromDay(k.day))}` : ''}${late > 0 ? ` · <span class="late">atrasada ${late === 1 ? '1 día' : `${late} días`}</span>` : ''}</small></span>
+    ${x?.st ? `<span class="rchip ${retClass(x.R)}" title="Recuerdo estimado">${pct(x.R)}</span>` : ''}${chev(1)}</button>`;
+}
+/** «V2 · Esquemas mañana», para listas de temas. */
+function nextTaskText(t) {
+  const k = ui.nextTask.get(t.id); if (!k) return '';
+  const T = SR.toDay(today);
+  const when = k.day <= T ? (k.late ? `<span class="late">atrasado</span>` : '<span class="late">hoy</span>') : rel(SR.fromDay(k.day));
+  return `${esc(taskLabel(k))} ${when}`;
+}
+function reservedBanner(T) {
+  const sids = ui.agenda.reserved.get(T) || [];
+  if (!sids.length) return '';
+  return sids.map(id => { const s = subjOf(id), e = ui.agenda.info.get(id)?.exam; const n = e ? SR.daysBetween(today, e.date) : null;
+    return `<button class="card resvb" data-act="open-subject" data-id="${id}" data-tab="plan" style="--c:${esc(s.color)}"><b>Hoy, solo repaso de ${esc(s.name)}</b><span>${n != null ? `Examen ${n === 1 ? 'mañana' : `en ${n} días`}. ` : ''}Las demás asignaturas esperan.</span></button>`; }).join('');
+}
+function planWarnings() {
+  let h = '';
+  for (const s of state.subjects) {
+    const inf = ui.agenda.info.get(s.id);
+    if (!inf?.active || (!inf.overflow.length && !inf.tooLate)) continue;
+    h += `<button class="card warnc" data-act="open-subject" data-id="${s.id}" data-tab="plan" style="--c:${esc(s.color)}"><b>⚠️ ${esc(s.name)}: no te da tiempo a todo</b><span>${inf.tooLate ? 'Los días de repaso ya han empezado y quedan vueltas sin hacer.' : `Faltan ${inf.overflow.length} vuelta${inf.overflow.length === 1 ? '' : 's'} por colocar antes de los días de repaso.`} Toca para ajustar el plan.</span></button>`;
+  }
+  return h;
+}
+function weekStrip(from, n) {
+  return `<div class="week">${Array.from({ length: n }, (_, i) => {
+    const d = from + i, dd = SR.fromDay(d), c = (ui.agenda.byDay.get(d) || []).length;
+    const rs = ui.agenda.reserved.get(d) || [], hol = P.holidayOn(state.holidays, d);
+    return `<button class="wday${c ? ' on' : ''}${rs.length ? ' resv' : ''}" data-act="cal-go" data-date="${dd}" ${rs.length ? `style="--c:${esc(subjOf(rs[0]).color)}"` : ''}><small>${DSHORT[SR.weekday(d)]}</small><b>${parts(dd)[2]}</b><i>${c || (hol ? '🌴' : '')}</i></button>`;
+  }).join('')}</div>`;
+}
+function classesToday(T) {
+  const hol = P.holidayOn(state.holidays, T);
+  const cls = P.classesOn(state.subjects, state.term, state.holidays, T);
+  const tomorrow = SR.addDays(today, 1);
+  const keyTom = state.subjects.flatMap(s => (s.sessions || []).filter(v => v.date === tomorrow && v.rel === 'clave').map(v => ({ s, v })));
+  let h = '';
+  if (cls.length) {
+    h += `<h2 class="sh">Clases de hoy <small class="mut">${num(cls.reduce((a, c) => a + c.hours, 0), 1)} h</small></h2><div class="list glass-list">${cls.map(({ subject: s, slot }) => {
+      const ses = (s.sessions || []).find(v => v.date === today), miss = s.attendance.missed.includes(today);
+      return `<div class="row clsrow" style="--c:${esc(s.color)}"><i class="tdot"></i><span class="rl"><b>${esc(slot.from)}–${esc(slot.to)} · ${esc(s.name)}</b><small>${slot.kind ? esc(slot.kind) : 'Clase'}${ses ? ` · ${esc(ses.title)} <span class="srel r-${ses.rel}">${P.SESSION_LABEL[ses.rel]}</span>` : ''}</small></span><button class="miss${miss ? ' on' : ''}" data-act="miss" data-id="${s.id}" data-date="${today}" aria-pressed="${miss}">${miss ? 'Falté' : '¿Faltaste?'}</button></div>`;
+    }).join('')}</div>`;
+  } else if (hol && state.subjects.some(s => s.slots?.length)) h += `<p class="hint">🌴 Hoy no hay clase: ${esc(hol.name)}.</p>`;
+  if (keyTom.length) h += `<div class="card keyc">${keyTom.map(({ s, v }) => `<p><b>Mañana, clase clave de ${esc(s.name)}:</b> ${esc(v.title)}${v.why ? ` <span class="mut">· ${esc(v.why)}</span>` : ''}</p>`).join('')}</div>`;
+  return h;
+}
+
+/* --- pestaña Plan de una asignatura --- */
+function subjectPlan(s) {
+  const ex = S.activeExams(state).filter(e => e.subjectId === s.id && e.date >= today).sort((a, b) => a.date.localeCompare(b.date))[0];
+  const ts = S.topicsOfSubject(state, s.id), p = s.plan, inf = ui.agenda.info.get(s.id) || {};
+  if (!ex) return `<div class="card empty"><span class="big-emoji" aria-hidden="true">🗓️</span><b>Primero, la fecha del examen</b><p>Con ella y el día en que quieras empezar, reparto las vueltas y los repasos de todos los temas hasta el examen.</p><button class="btn" data-act="new-exam" data-id="${s.id}">Añadir examen</button></div>`;
+  if (!ts.length) return `<div class="card empty"><b>Añade antes los temas</b><p>El plan reparte las vueltas de cada tema.</p><button class="btn" data-act="add-topics" data-id="${s.id}">Añadir temas</button></div>`;
+  if (!p.start) return `<div class="card empty"><span class="big-emoji" aria-hidden="true">🧭</span><b>Tu plan hasta el examen</b><p>Dime cuándo empiezas y cuántos días quieres dejar solo para repasar. Coloco las vueltas de todos los temas, espaciadas, para que te dé tiempo, y después los repasos. Examen ${rel(ex.date)} (${dshort(ex.date)}).</p><button class="btn" data-act="plan-create" data-id="${s.id}">Ver mi plan personalizado</button></div>`;
+  const vw = s.method === 'vueltas';
+  const seg = (k, opts, cur) => `<div class="seg" role="group">${opts.map(([v, l]) => `<button data-act="plan-set" data-id="${s.id}" data-k="${k}" data-v="${v}" aria-pressed="${cur === v}">${l}</button>`).join('')}</div>`;
+  let h = `<div class="card plancfg"><b class="ct">Cómo lo quieres</b>
+    <label class="field"><span>Empiezo el</span><input class="inp" type="date" data-plan="start" data-id="${s.id}" value="${esc(p.start)}" max="${esc(ex.date)}"></label>
+    <div class="row inrow"><span class="rl">Días solo para repasar<small>Antes del examen. Esos días las demás asignaturas no ponen vueltas</small></span><div class="stepper"><button data-act="plan-rd" data-id="${s.id}" data-d="-1" aria-label="menos">−</button><b>${p.reviewDays}</b><button data-act="plan-rd" data-id="${s.id}" data-d="1" aria-label="más">+</button></div></div>
+    ${vw ? `<div class="field"><span>Las vueltas</span>${seg('style', P.STYLES, p.style)}<small class="fhint">${P.STYLES.find(x => x[0] === p.style)[2]}</small></div>` : ''}
+    <div class="field"><span>Orden de los temas</span>${seg('order', P.ORDERS, p.order)}<small class="fhint">${P.ORDERS.find(x => x[0] === p.order)[2]}${p.order !== 'orden' && !ts.some(t => t.importance) ? '. Aún no hay temas marcados: <button class="lnk" data-act="prio" data-id="' + s.id + '">pídeselo a Claude</button>' : ''}</small></div></div>`;
+  // resumen
+  const E = SR.toDay(ex.date);
+  h += `<div class="card plansum" style="--c:${esc(s.color)}">`;
+  if (inf.tooLate) h += `<p class="warnp">Con ${p.reviewDays} días de repaso, el repaso empieza ${rel(inf.windowStart)}: ya no queda tiempo para vueltas.</p>`;
+  else h += `<div class="psrow"><i class="ps-v"></i><span><b>Vueltas</b> del ${dshort(inf.start)} al ${dshort(inf.studyEnd)}${inf.finish ? ` · terminas el ${dshort(inf.finish)}` : ''}</span></div>`;
+  if (p.reviewDays) h += `<div class="psrow"><i class="ps-r"></i><span><b>Solo repaso</b> del ${dshort(inf.windowStart)} al ${dshort(SR.fromDay(E - 1))}</span></div>`;
+  h += `<div class="psrow"><i class="ps-e"></i><span><b>Examen</b> ${dlong(ex.date)}${ex.target != null ? ` · objetivo ${num(ex.target, 1)}` : ''}</span></div>`;
+  if (inf.style === 'escalonado' && !inf.tooLate) h += `<p class="mut small">Separación entre vueltas: <b>${pct(inf.f)}</b> de la que pide tu curva del olvido.${inf.f < 1 ? ' La he comprimido para que te dé tiempo: si empiezas antes o dejas menos días de repaso, se espacian más.' : ' Con tiempo de sobra.'}</p>`;
+  if (inf.overflow?.length) h += `<div class="warnp"><b>No caben ${inf.overflow.length} vuelta${inf.overflow.length === 1 ? '' : 's'}</b> antes de los días de repaso${inf.overflow.length <= 6 ? `: ${inf.overflow.map(o => `${esc(P.stepLabel(s, o.passId))} de ${esc(S.topicOf(state, o.tid)?.name || '')}`).join('; ')}` : ''}. Puedes empezar antes, dejar menos días de repaso, quitar alguna vuelta o subir las tareas al día en Ajustes.</div>`;
+  h += `</div>`;
+  // llegada al examen
+  if (inf.reviewsBefore) {
+    h += `<h2 class="sh">Cómo llega cada tema</h2><div class="list glass-list">${ts.map(t => {
+      const n = inf.reviewsBefore.get(t.id) || 0, k = ui.nextTask.get(t.id);
+      return `<button class="trow" data-act="topic" data-id="${t.id}" style="--c:${esc(s.color)}"><i class="tdot${ui.sched.get(t.id)?.st ? '' : ' hollow'}"></i><span class="tl"><b>${impMark(t)}${esc(t.name)}</b><small>${k ? `Próximo: ${nextTaskText(t)}` : 'Todo hecho'}</small></span><span class="rcount" title="Repasos antes de los días de repaso">${n}<small>rep.</small></span>${chev(1)}</button>`;
+    }).join('')}</div><p class="hint">«rep.»: repasos (hechos y previstos) antes de los días de repaso. Los temas que empiezas antes llegan con más.</p>`;
+  }
+  // día a día
+  const T = SR.toDay(today), rows = [];
+  for (let d = T; d < E; d++) {
+    const list = (ui.agenda.byDay.get(d) || []).filter(k => k.sid === s.id);
+    const rs = (ui.agenda.reserved.get(d) || []).includes(s.id), other = (ui.agenda.reserved.get(d) || []).filter(x => x !== s.id);
+    if (!list.length && !rs && !other.length) continue;
+    rows.push(`<div class="tlday${rs ? ' resv' : ''}${d === T ? ' now' : ''}"><span class="tld"><b>${parts(SR.fromDay(d))[2]}</b><small>${d === T ? 'hoy' : DSHORT[SR.weekday(d)] + ' ' + MSHORT[parts(SR.fromDay(d))[1] - 1]}</small></span><div class="tlt">${other.length && !list.length ? `<span class="mut small">Repaso de ${esc(other.map(x => subjOf(x).name).join(', '))}</span>` : ''}${list.map(k => { const t = S.topicOf(state, k.tid); return `<button class="tchip k-${k.kind}" data-act="task" data-id="${k.tid}" data-p="${k.passId || ''}"><em>${esc(taskLabel(k, true))}</em>${esc(t?.name || '')}</button>`; }).join('')}</div></div>`);
+  }
+  rows.push(`<div class="tlday exam"><span class="tld"><b>${parts(ex.date)[2]}</b><small>${MSHORT[parts(ex.date)[1] - 1]}</small></span><div class="tlt"><b>📝 Examen</b></div></div>`);
+  h += `<h2 class="sh">Día a día</h2><div class="card tline" style="--c:${esc(s.color)}">${rows.slice(0, 14).join('')}${rows.length > 14 ? `<details><summary>Ver hasta el examen (${rows.length - 14} días más)</summary>${rows.slice(14).join('')}</details>` : ''}</div>
+    <p class="hint">Es una guía que se rehace sola cada vez que registras algo o te saltas un día. Las fechas lejanas suponen que vas valorando «Normal»; si un tema te cuesta, sus vueltas se acercan.</p>
+    <div class="row-gap act-row"><button class="btn small ghost danger" data-act="plan-off" data-id="${s.id}">Quitar el plan</button></div>`;
+  return h;
+}
+
+/* --- pestaña Clases --- */
+function subjectClasses(s) {
+  const att = P.attendanceOf(s, state.term, state.holidays, today);
+  let h = `<h2 class="sh">Horario</h2>`;
+  h += s.slots.length ? `<div class="list">${s.slots.map(sl => `<div class="row"><span class="rl"><b>${cap1(DAYS[sl.wd])}</b><small>${esc(sl.from)}–${esc(sl.to)} · ${num(P.slotHours(sl), 1)} h${sl.kind ? ' · ' + esc(sl.kind) : ''}</small></span><button class="gx" data-act="slot-del" data-id="${s.id}" data-a="${sl.id}" aria-label="Quitar">×</button></div>`).join('')}</div>` : '';
+  h += `<div class="card slotadd"><b class="ct">${s.slots.length ? 'Añadir otra clase' : 'Añade tus clases de la semana'}</b>
+    <div class="three"><select class="inp" id="slWd" aria-label="Día">${DAYS.map((d, i) => `<option value="${i}">${cap1(d)}</option>`).join('')}</select><input class="inp" type="time" id="slFrom" value="09:00" aria-label="Desde"><input class="inp" type="time" id="slTo" value="11:00" aria-label="Hasta"></div>
+    <div class="addrow"><input class="inp" id="slKind" placeholder="Teoría, prácticas, seminario… (opcional)" maxlength="30"><button class="btn small" data-act="slot-add" data-id="${s.id}">Añadir</button></div>
+    <p class="mut small">Los días con muchas horas de clase el plan te pone menos tareas.</p></div>`;
+  if (!state.term.start) h += `<button class="card warnc" data-act="go-ajustes"><b>¿Cuándo hay clase?</b><span>Pon en Ajustes cuándo empiezan y acaban las clases y tus vacaciones. Así sé qué días hay clase y cuento tu asistencia.</span></button>`;
+  h += `<h2 class="sh">Asistencia</h2><div class="tiles">
+    <div class="tile"><small>Asistencia</small><b class="${att.pct == null ? '' : att.pct >= (s.attendance.min || 0) / 100 ? 'good' : 'low'}">${att.pct == null ? '–' : pct(att.pct)}</b><span>${att.held != null ? `${att.held} clases hasta hoy` : 'falta el horario o el curso'}</span></div>
+    <div class="tile"><small>Faltas</small><b>${att.missed}</b><span>${att.left != null ? (att.left >= 0 ? `te quedan ${att.left}` : `<span class="late">${-att.left} de más</span>`) : 'márcalas en Hoy'}</span></div></div>
+    <div class="list"><div class="row"><span class="rl">Asistencia mínima obligatoria<small>Si la hay (prácticas, seminarios…)</small></span><div class="stepper"><button data-act="att-min" data-id="${s.id}" data-d="-5" aria-label="menos">−</button><b>${s.attendance.min ? s.attendance.min + ' %' : 'No'}</b><button data-act="att-min" data-id="${s.id}" data-d="5" aria-label="más">+</button></div></div>
+    ${s.attendance.missed.slice(-6).reverse().map(d => `<div class="row"><span class="rl">Faltaste el ${dlong(d)}</span><button class="gx" data-act="miss" data-id="${s.id}" data-date="${d}" aria-label="Quitar falta">×</button></div>`).join('')}</div>`;
+  const up = (s.sessions || []).filter(v => v.date >= today), past = (s.sessions || []).filter(v => v.date < today);
+  h += `<h2 class="sh">Qué se explica en cada clase</h2>
+    <button class="pchip wide prio-btn" data-act="sess" data-id="${s.id}">${icon('spark', 16)} Valorar el programa de clases con Claude</button>`;
+  if (up.length) h += `<div class="list glass-list">${up.slice(0, 15).map(v => sessRow(s, v)).join('')}</div>${up.length > 15 ? `<details class="card"><summary>${up.length - 15} sesiones más</summary><div class="list">${up.slice(15).map(v => sessRow(s, v)).join('')}</div></details>` : ''}`;
+  else h += `<div class="card"><p class="mut small">Si tu profesor publica qué explicará en cada sesión, pégalo en Claude con el prompt: te marcará las clases clave y las que parecen prescindibles, y te avisaré la víspera de las clave.</p></div>`;
+  if (past.length) h += `<p class="hint">${past.length} sesiones ya pasadas.</p>`;
+  h += `<div class="card evid-mini"><p><b>Sobre ir a clase:</b> en un metaanálisis con estudiantes universitarios, la asistencia a clase se relacionaba con las notas más que otros predictores habituales (Credé, Roth y Kieszczynka, 2010, <i>Review of Educational Research</i>). Es una correlación: no dice cuánto vale cada clase concreta. Por eso no calculo si «te renta» ir. Te digo qué sesiones parecen clave o prescindibles según el programa, y decides tú.</p></div>`;
+  return h;
+}
+function sessRow(s, v) {
+  return `<div class="row sessrow"><span class="rl"><b>${cap1(dshort(v.date))} · ${esc(v.title)}</b>${v.why ? `<small>${esc(v.why)}</small>` : ''}</span><button class="srel r-${v.rel}" data-act="sess-rel" data-id="${s.id}" data-a="${v.id}">${P.SESSION_LABEL[v.rel]}</button><button class="gx" data-act="sess-del" data-id="${s.id}" data-a="${v.id}" aria-label="Quitar">×</button></div>`;
+}
+function sessSheet(sid) {
+  if (!(ui.sheet?.kind === 'sess' && ui.sheet.id === sid)) ui.sheet = { kind: 'sess', id: sid, text: '', preview: null };
+  const f = ui.sheet, sj = subjOf(sid);
+  if (f.preview) {
+    openSheet(`<h2>Revisa antes de aplicar</h2><p class="sub">${f.preview.length} sesiones leídas. Si ya tenías alguna de esas fechas, se sustituye.</p>
+      <div class="list prio-list">${f.preview.map(v => `<div class="row prow2"><span class="rl"><b>${cap1(dshort(v.date))} · ${esc(v.title)}</b><small>${esc(v.why || '')}</small></span><span class="srel r-${v.rel}">${P.SESSION_LABEL[v.rel]}</span></div>`).join('')}</div>
+      <p class="hint">Es la opinión de Claude con el programa que le has dado. Puedes cambiar cada una tocando su etiqueta.</p>
+      <div class="actions"><button class="btn sec" data-act="sess-back">Atrás</button><button class="btn" data-act="sess-apply">Aplicar</button></div>`);
+    return;
+  }
+  openSheet(`<h2>Programa de clases con Claude</h2><p class="sub">${esc(sj.name)} · Claude marca qué sesiones son clave y cuáles parecen prescindibles.</p>
+    <ol class="psteps"><li><button class="pchip" data-act="sess-copy">${icon('copy', 16)} Copiar el prompt</button></li>
+      <li>Pégalo en Claude y <b>adjunta el programa del profesor</b> (qué se da cada día) y, si quieres, tus apuntes o exámenes.</li>
+      <li>Copia su respuesta y pégala aquí:</li></ol>
+    <textarea class="inp area" rows="8" data-sheet="text" placeholder="2027-02-10 | Ciclo de Calvin | clave | sale en todos los exámenes&#10;2027-02-12 | Presentación de prácticas | prescindible | está en el campus virtual">${esc(f.text)}</textarea>
+    <div class="actions"><button class="btn sec" data-act="close">Cancelar</button><button class="btn" data-act="sess-read">Revisar</button></div>`);
 }
 
 function subjectProgress(s) {
@@ -964,19 +1123,21 @@ function rateButtons(t, kind, date, act, extra = '') {
 }
 
 /* --- repasar un tema --- */
-function reviewSheet(id) {
+function reviewSheet(id, pass = null) {
   const t = S.topicOf(state, id); if (!t) return;
   const s = subjOf(t.subjectId), x = ui.sched.get(t.id);
   const kind = x?.st ? 'review' : 'learn';
   const same = ui.sheet?.kind === 'review' && ui.sheet.id === id;
-  ui.sheet = { kind: 'review', id, minutes: same ? ui.sheet.minutes : '', passes: same ? ui.sheet.passes : [] };
-  openSheet(`<p class="eyebrow center"><i class="subjdot" style="background:${esc(s.color)}"></i>${esc(s.name)}</p><h2 class="center">${esc(t.name)}</h2>
+  if (!same && pass === null) pass = ui.nextTask.get(id)?.passId || null;
+  ui.sheet = { kind: 'review', id, minutes: same ? ui.sheet.minutes : '', passes: same ? ui.sheet.passes : pass ? [pass] : [], pass: same ? ui.sheet.pass : pass };
+  const pv = ui.sheet.pass ? s.passes.find(v => v.id === ui.sheet.pass) : null;
+  openSheet(`<p class="eyebrow center"><i class="subjdot" style="background:${esc(s.color)}"></i>${esc(s.name)}${pv ? ` · ${esc(P.stepLabel(s, pv.id))}` : ''}</p><h2 class="center">${esc(t.name)}</h2>
     ${x?.st ? `<p class="sub center">Última sesión ${rel(x.st.lastDate)} · recuerdo estimado ${pct(x.R)}</p>` : '<p class="sub center">Primera vez</p>'}
-    ${kind === 'review' ? `<div class="tipbox">${icon('spark', 18)}<span><b>Antes de abrir los apuntes</b>, intenta recordar el tema: escribe un esquema, explícatelo en voz alta o hazte preguntas. Después compruébalo y valora con sinceridad.</span></div>
+    ${kind === 'review' && !pv ? `<div class="tipbox">${icon('spark', 18)}<span><b>Antes de abrir los apuntes</b>, intenta recordar el tema: escribe un esquema, explícatelo en voz alta o hazte preguntas. Después compruébalo y valora con sinceridad.</span></div>
     <div class="pgrid">${C.REVIEW_PROMPTS.map(k => `<button class="pchip" data-act="prompt" data-k="${k}" data-id="${t.id}">${icon('copy', 16)} ${C.PROMPT_LABEL[k]}</button>`).join('')}</div>` : ''}
     ${focusSubs(t)}
     ${s.passes?.length ? `<p class="qh sm">¿Qué has hecho? <span class="mut">(opcional)</span></p><div class="chips">${s.passes.map(v => { const on = ui.sheet.passes.includes(v.id); return `<button class="schip pass${on ? ' on' : ''}" data-act="rs-pass" data-id="${t.id}" data-p="${v.id}" aria-pressed="${on}">${on ? '✓ ' : t.passes?.[v.id] ? '<span class="mut">✓</span> ' : ''}${esc(v.name)}</button>`; }).join('')}</div>` : ''}
-    <h3 class="qh">${kind === 'learn' ? '¿Cómo de difícil te ha parecido?' : '¿Cómo te ha ido el repaso?'}</h3>
+    <h3 class="qh">${kind === 'learn' ? '¿Cómo de difícil te ha parecido?' : pv ? `¿Cómo te ha ido ${esc(pv.name.toLowerCase())}?` : '¿Cómo te ha ido el repaso?'}</h3>
     ${rateButtons(t, kind, today, 'review-rate')}
     <label class="field"><span>Tiempo (opcional, para tu calendario de horas)</span><input class="inp" type="number" inputmode="numeric" min="0" step="5" placeholder="Minutos" data-sheet="minutes" value="${esc(ui.sheet.minutes)}"></label>
     <div class="actions"><button class="btn ghost wide" data-act="close">Ahora no</button></div>`);
@@ -1115,6 +1276,7 @@ function examSheet(id, sid) {
     <label class="field"><span>Nombre (opcional)</span><input class="inp" id="exName" value="${esc(e?.name || '')}" placeholder="Parcial 1, final…" maxlength="40"></label>
     <div class="two"><label class="field"><span>Nota objetivo</span><input class="inp" id="exTarget" inputmode="decimal" value="${esc(String(e?.target ?? 7).replace('.', ','))}"></label>
     <label class="field"><span>Nota que sacaste</span><input class="inp" id="exGrade" inputmode="decimal" placeholder="Cuando la sepas" value="${e?.result?.grade != null ? esc(String(e.result.grade).replace('.', ',')) : ''}"></label></div>
+    <p class="fhint">La nota objetivo ajusta los repasos: cuanto más alta, antes repasas cada tema.</p>
     <label class="field"><span>Premio si superas el objetivo (opcional)</span><input class="inp" id="exReward" value="${esc(e?.reward || '')}" placeholder="Una cena, una peli…" maxlength="80"></label>
     <div class="actions"><button class="btn sec" data-act="close">Cancelar</button><button class="btn" data-act="ex-save">Guardar</button>
     ${e ? `<button class="btn ghost danger wide" data-act="ex-del" data-id="${e.id}">${icon('trash', 18)} Borrar examen</button>` : ''}</div>`);
@@ -1198,7 +1360,7 @@ function tickTimer() {
 
 /* ------------------------------------------------------------ BIOCROMOS */
 function rewardCtx() {
-  const pending = dueNow().length;
+  const pending = (ui.agenda?.byDay.get(SR.toDay(today)) || []).length;
   const any = state.log.some(l => l.date === today && l.topicId && l.rating);
   const exams = state.exams.filter(e => e.result && e.result.grade != null && e.target != null).map(e => ({ id: e.id, subject: subjOf(e.subjectId).name, target: e.target, grade: e.result.grade, reward: e.reward }));
   const subjects = Object.entries(state.grades || {}).filter(([id]) => S.subjectOf(state, id)).map(([id, g]) => { const c = Gr.computeGrades(g); return { id, name: subjOf(id).name, reached: c.reachedTarget, grade: c.final, target: c.target, reward: g.reward }; });
@@ -1218,7 +1380,7 @@ function gameStrip(pending, doneN) {
   const total = pending + doneN;
   const dots = total ? Array.from({ length: Math.min(total, 10) }, (_, i) => `<i class="${i < doneN ? 'on' : ''}"></i>`).join('') : '';
   const msg = pending === 0 ? 'Estudia o repasa un tema hoy y abre un sobre de Biocromos'
-    : pending === 1 ? 'Te queda <b>un repaso</b> para abrir el sobre de hoy' : `Haz los <b>${pending} repasos</b> de hoy y abre un sobre de ${R.PACK_SIZE} Biocromos`;
+    : pending === 1 ? 'Te queda <b>una tarea</b> para abrir el sobre de hoy' : `Haz las <b>${pending} tareas</b> de hoy y abre un sobre de ${R.PACK_SIZE} Biocromos`;
   const st = streak ? `🔥 ${streak} día${streak > 1 ? 's' : ''} seguido${streak > 1 ? 's' : ''} · ${7 - streak % 7} más para un sobre especial` : '7 días completos seguidos = sobre especial con un raro seguro';
   return `<button class="game" data-act="prog-cromos"><span class="gpack" aria-hidden="true">🎴</span><span class="gtx"><span class="gmsg">${msg}</span>${dots ? `<span class="gdots">${dots}</span>` : ''}<small>${st}</small></span></button>`;
 }
@@ -1439,22 +1601,51 @@ async function onClick(ev) {
     case 'study': ui.study = newStudy({ subjectId: b.dataset.subject || state.subjects[0]?.id }); return studySheet();
     case 'study-topic': { const t = S.topicOf(state, id); ui.study = newStudy({ subjectId: t.subjectId, picks: { [id]: null } }); return studySheet(); }
     case 'review': return reviewSheet(id);
+    case 'task': return reviewSheet(id, b.dataset.p || null);
+    /* plan */
+    case 'plan-create': S.savePlan(state, id, { start: today }); return commit('Plan creado');
+    case 'plan-off': if (!confirm('¿Quitar el plan? Tus temas y repasos no se borran.')) return; S.savePlan(state, id, { start: null }); return commit('Plan quitado');
+    case 'plan-rd': { const sj = S.subjectOf(state, id); S.savePlan(state, id, { reviewDays: sj.plan.reviewDays + Number(b.dataset.d) }); return commit(); }
+    case 'plan-set': S.savePlan(state, id, { [b.dataset.k]: b.dataset.v }); return commit('Plan recalculado');
+    /* clases */
+    case 'slot-add': { const r = S.addSlot(state, id, { wd: $('#slWd').value, from: $('#slFrom').value, to: $('#slTo').value, kind: $('#slKind').value.trim() }); if (!r) { toast('Revisa las horas'); return; } return commit('Clase añadida'); }
+    case 'slot-del': S.deleteSlot(state, id, b.dataset.a); return commit();
+    case 'att-min': { const sj = S.subjectOf(state, id); const v = Math.max(0, Math.min(100, (sj.attendance.min || 0) + Number(b.dataset.d))); sj.attendance.min = v || null; return commit(); }
+    case 'miss': { const on = S.toggleMissed(state, id, b.dataset.date); return commit(on ? 'Falta anotada' : 'Falta quitada'); }
+    case 'sess': return sessSheet(id);
+    case 'sess-copy': return copyText(P.sessionsPrompt(subjOf(ui.sheet.id).name, S.topicsOfSubject(state, ui.sheet.id)), 'Prompt copiado: pégalo en Claude con el programa de clases');
+    case 'sess-read': { const list = P.parseSessions(ui.sheet.text); if (!list.length) { toast('No encuentro líneas con el formato «AAAA-MM-DD | título | clave | motivo»'); return; } ui.sheet.preview = list; return sessSheet(ui.sheet.id); }
+    case 'sess-back': ui.sheet.preview = null; return sessSheet(ui.sheet.id);
+    case 'sess-apply': { const n = S.applySessions(state, ui.sheet.id, ui.sheet.preview); closeSheet(); return commit(`${n} sesiones guardadas`); }
+    case 'sess-rel': { const v = subjOf(id).sessions.find(z => z.id === b.dataset.a); if (!v) return; const ks = P.SESSION_REL.map(r => r[0]); S.setSessionRel(state, id, v.id, ks[(ks.indexOf(v.rel) + 1) % ks.length]); return commit(); }
+    case 'sess-del': S.deleteSession(state, id, b.dataset.a); return commit();
+    case 'off-day': { const L = state.settings.load, i = Number(b.dataset.v); L.offDays = L.offDays.includes(i) ? L.offDays.filter(x => x !== i) : [...L.offDays, i].sort(); return commit('Plan recalculado'); }
+    case 'hol-add': { const from = $('#holFrom').value, to = $('#holTo').value; if (!from) { toast('Elige el primer día'); return; } S.addHoliday(state, { from, to, name: $('#holName').value.trim() }); return commit('Vacaciones añadidas'); }
+    case 'hol-del': S.deleteHoliday(state, id); return commit();
+    case 'go-ajustes': go('ajustes'); return;
     case 'log': return logSheet(id);
     case 'cal-go': go('calendario', { calDate: b.dataset.date, calOffset: monthOffset(b.dataset.date) }); return;
     case 'cal-day': ui.calDate = b.dataset.date; render(); return;
     case 'cal-nav': { const d = Number(b.dataset.d); if (d === 0) { ui.calOffset = 0; ui.calDate = today; } else ui.calOffset += d; render(); return; }
     /* registrar */
     case 'review-rate': {
+      const keepPass = ui.sheet?.pass;
       const t = S.topicOf(state, id); if (!t) return;
       const kind = ui.sched.get(id)?.st ? 'review' : 'learn';
       const mins = ui.sheet?.minutes || '', passes = ui.sheet?.passes || [];
       const made = S.recordSession(state, { date: today, minutes: mins, items: [{ topicId: id, kind, rating: Number(b.dataset.r), passes }] });
-      closeSheet();
-      const x = S.scheduleOf(state, today).get(id);
-      return commit(`${RATE_EMOJI[b.dataset.r]} Guardado · próximo repaso ${x?.dueDate ? rel(x.dueDate) : ''}`, { label: 'Deshacer', fn: () => undoSession(made[0]?.sid) });
+      closeSheet(); void keepPass;
+      refresh();
+      const nk = ui.nextTask.get(id);
+      return commit(`${RATE_EMOJI[b.dataset.r]} Guardado${nk ? ` · próximo: ${taskLabel(nk)} ${rel(SR.fromDay(nk.day))}` : ''}`, { label: 'Deshacer', fn: () => undoSession(made[0]?.sid) });
     }
     case 'study-subj': ui.study.subjectId = id; ui.study.picks = {}; ui.study.kinds = {}; return studySheet();
-    case 'pick': { const p = ui.study.picks; if (id in p) delete p[id]; else p[id] = null; return studySheet(); }
+    case 'pick': {
+      const p = ui.study.picks;
+      if (id in p) delete p[id];
+      else { p[id] = null; const t = S.topicOf(state, id), np = t && P.nextPass(subjOf(t.subjectId), t); if (np && !(ui.study.passes[id] || []).length) ui.study.passes[id] = [np.id]; }
+      return studySheet();
+    }
     case 'pick-kind': ui.study.kinds[id] = b.dataset.v; ui.study.picks[id] = null; return studySheet();
     case 'pick-rate': ui.study.picks[id] = Number(b.dataset.r); return studySheet();
     case 'study-add-topic': {
@@ -1620,6 +1811,8 @@ async function onChange(ev) {
     } catch (e) { toast('No se pudo leer la copia: ' + e.message); }
     return;
   }
+  if (el.dataset.plan === 'start') { if (!el.value) return render(); S.savePlan(state, el.dataset.id, { start: el.value }); return commit('Plan recalculado'); }
+  if (el.dataset.term) { state.term[el.dataset.term] = el.value || null; return commit(); }
   if (el.dataset.study === 'date' && ui.study) { ui.study.date = el.value > today ? today : el.value || today; ui.study.picks = Object.fromEntries(Object.keys(ui.study.picks).map(k => [k, null])); return studySheet(); }
   if (el.hasAttribute('data-srs-steps')) {
     const steps = el.value.split(/[,;\s]+/).map(Number).filter(n => Number.isFinite(n) && n >= 1);

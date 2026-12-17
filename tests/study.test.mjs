@@ -107,7 +107,7 @@ test('prioridad: alta repasa más a menudo y va más cerca del examen', () => {
 test('migración a v4.1: perfil, pasos por defecto y la copia de la v3 no se pisa', () => {
   const v4 = { schema: 5, subjects: [{ id: 's', name: 'X', color: '#000' }], topics: [{ id: 't', subjectId: 's', name: 'T' }], log: [] };
   const s = S.migrate(v4);
-  assert.equal(s.schema, 6); assert.equal(s.profile.done, false);
+  assert.equal(s.schema, S.SCHEMA); assert.equal(s.profile.done, false);
   assert.ok(s.subjects[0].passes.length >= 3); assert.equal(s.subjects[0].method, 'vueltas');
   assert.deepEqual(s.topics[0].passes, {}); assert.deepEqual(s.topics[0].subs, []);
   const again = S.migrate(JSON.parse(S.exportJSON(s)));
