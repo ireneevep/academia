@@ -1,7 +1,7 @@
 /* Service worker de Academia: la app funciona sin conexión.
    Cambia VERSION en cada despliegue para que los iPhone descarguen la versión nueva. */
-const VERSION = 'academia-4.3.0';
-const SHELL = ['./', './index.html', './styles.css', './js/app.js', './js/store.js', './js/srs.js', './js/study.js', './js/plan.js', './js/coach.js', './js/garden.js', './js/grades.js', './js/rewards.js', './manifest.webmanifest',
+const VERSION = 'academia-5.0.0';
+const SHELL = ['./', './index.html', './styles.css', './js/app.js', './js/store.js', './js/engine.js', './manifest.webmanifest',
   './icons/apple-touch-icon.png', './icons/icon-192.png', './icons/icon-512.png', './icons/favicon-64.png'];
 
 self.addEventListener('install', e => {

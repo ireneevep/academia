@@ -2,14 +2,14 @@
   "id": "./",
   "name": "Academia",
   "short_name": "Academia",
-  "description": "Repetición espaciada: registra tus temas y su dificultad, y te dice cuándo repasar cada uno según tu curva del olvido.",
+  "description": "Tu plan de estudio diario: fase fija y repasos espaciados hasta el examen.",
   "lang": "es",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#eef1f8",
-  "theme_color": "#eef1f8",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
   "categories": [
     "education",
     "productivity"

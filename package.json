@@ -1,8 +1,8 @@
 {
   "name": "academia",
-  "version": "4.3.0",
+  "version": "5.0.0",
   "private": true,
-  "description": "Repetición espaciada (PWA para iPhone): temas, dificultad, curva del olvido y cuándo repasar.",
+  "description": "Plan de estudio diario (PWA para iPhone): fase fija y repasos espaciados con técnicas que rotan.",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
