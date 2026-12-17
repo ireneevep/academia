@@ -6,6 +6,14 @@ Es una web estática (PWA): no necesita servidor ni base de datos. Se instala en
 
 Esta es la **v3 «local primero»**: fases 1–6 del PRD (datos, motor, agenda, progreso y repasos), más fases automáticas, medición de tu ritmo por asignatura, check-in diario con técnicas de estudio adaptadas, prompts para Claude, jardín, estadísticas, pomodoro, calendarios de horas y curva del olvido. La sincronización con Supabase queda para después. La app no llama a ninguna IA: prepara los prompts para que los pegues tú en Claude con tus apuntes.
 
+## Novedades de la v3.3
+
+| Cambio | Qué hace |
+|---|---|
+| **Notas** | Exámenes → Notas. Por asignatura: apartados con su porcentaje (continua, prácticas, examen…), nota mínima opcional y las notas de cada prueba con su peso. Calcula la nota final o la media provisional, lo que necesitas en lo que te queda para tu objetivo y para el 5, y avisa si no llegas a un mínimo o si los porcentajes no suman 100 %. |
+| **Biocromos** | Minijuego de colección: 30 cromos de biotecnología con un dato real cada uno. Completar todas las tareas del día abre un sobre; 7 días completos seguidos dan un cromo raro; superar tu nota objetivo (en un examen o en la nota final) da uno legendario. Álbum en Progreso → Cromos. |
+| **Tu premio** | Al crear un examen (o en las notas de la asignatura) puedes poner un premio para ti; la app te lo recuerda en la cuenta atrás y te lo «entrega» si superas el objetivo. |
+
 ## Novedades de la v3.2
 
 | Cambio | Qué hace |
@@ -105,6 +113,8 @@ Usa la forma de potencia del algoritmo FSRS v4, R(t) = 1 / (1 + t / 9S), donde S
 | `js/store.js` | Datos: IndexedDB con copia en localStorage, y las acciones (completar, mover, fijar, día libre…) |
 | `js/coach.js` | Entrenadora: técnicas con su evidencia, sugerencia por tarea y ánimo, prompts para Claude, frases y retos |
 | `js/garden.js` | Plantas del jardín (SVG generado) |
+| `js/grades.js` | Cálculo de la nota final, provisional y lo que te falta |
+| `js/rewards.js` | Biocromos: cartas, sobres, rachas y premios |
 | `js/app.js` | Interfaz |
 | `index.html`, `styles.css` | Estructura y diseño mobile-first con áreas seguras (isla dinámica, barra inferior), modo claro y oscuro |
 | `sw.js`, `manifest.webmanifest` | Funcionamiento sin conexión e instalación |

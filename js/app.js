@@ -3,15 +3,17 @@ import * as P from './planner.js';
 import * as S from './store.js';
 import * as C from './coach.js';
 import * as G from './garden.js';
+import * as Gr from './grades.js';
+import * as R from './rewards.js';
 
-const VERSION = '3.2.0';
+const VERSION = '3.3.0';
 let state = null;
 let today = S.todayISO();
 const ui = {
   view: 'hoy', stack: [], weekOffset: 0, monthOffset: 0, agenda: 'semana', hoyDate: null,
   heat: 'mes', heatOffset: 0, editor: null, onb: 0, examId: null, missed: null, alts: null,
   taskIndex: new Map(), proposalHours: new Map(), free: null, rate: null,
-  prog: 'horas', stats: 'mes', statsOffset: 0, calib: null, checkin: null
+  prog: 'horas', exTab: 'examenes', notasId: null, rewardQueue: [], stats: 'mes', statsOffset: 0, calib: null, checkin: null
 };
 
 const $ = s => document.querySelector(s);
@@ -116,8 +118,10 @@ async function commit(msg, opts = {}) {
       msg = (msg ? msg + ' · ' : '') + `Velocidad actualizada con tus sesiones (${props.length})`;
     }
   }
+  const won = R.checkRewards(state.rewards, rewardCtx());
   await S.save(state);
   render();
+  if (won.length) { ui.rewardQueue.push(...won); if (ui.sheet?.kind !== 'reward') setTimeout(nextReward, 350); }
   if (msg) toast(msg, opts.undo);
   else if (diff && opts.explain) toast(describeDiff(diff), opts.undo);
   else if (diff && diff.changed) toast(`Plan recalculado: ${STATUS[diff.statusBefore]} → ${STATUS[diff.statusAfter]}`);
@@ -155,7 +159,8 @@ function render() {
   else if (v === 'hoy') html = viewHoy();
   else if (v === 'agenda') html = ui.agenda === 'mes' ? viewMes() : viewSemana();
   else if (v === 'progreso') html = viewProgreso();
-  else if (v === 'examenes') html = viewExamenes();
+  else if (v === 'examenes') html = ui.exTab === 'notas' ? viewNotasList() : viewExamenes();
+  else if (v === 'notas') html = viewNotas();
   else if (v === 'examen') html = viewExamen();
   else if (v === 'editor') html = viewEditor();
   else if (v === 'ajustes') html = viewAjustes();
@@ -264,6 +269,7 @@ function viewHoy() {
     <div class="bub"><small>Hecho</small><b>${fmtMin(doneMin)}</b></div>
     <div class="bub ring-bub" aria-label="${pct} % hecho"><svg viewBox="0 0 44 44" width="56" height="56"><circle cx="22" cy="22" r="18" class="rbg"/><circle cx="22" cy="22" r="18" class="rfg" stroke-dasharray="113.1" stroke-dashoffset="${113.1 * (1 - pct / 100)}"/></svg><span>${pct}%</span></div>
   </div>`;
+  if (isToday) h += gameStrip(list, logs);
   if (free) h += `<div class="banner warn"><p><b>Día libre.</b> ${esc(state.availability.overrides[sel].note || 'No hay tareas; lo pendiente se ha repartido en los demás días.')}</p><button class="btn small sec" data-act="freeday" data-date="${sel}">Quitar</button></div>`;
   h += dayTimeline(sel, list, logs);
   if (isToday) h += challengeCard(list);
@@ -284,7 +290,7 @@ function countdownCard() {
   const s0 = subjOf(e0.subjectId), n0 = daysBetween(today, e0.date), es0 = est.get(e0.id);
   const msg = n0 === 0 ? `¡Hoy es tu examen de <b>${esc(s0.name)}</b>!` : n0 === 1 ? `Mañana es tu examen de <b>${esc(s0.name)}</b>` : `Te quedan <b>${n0} días</b> para tu examen de <b>${esc(s0.name)}</b>`;
   const sub = n0 === 0 ? (e0.time ? `A las ${esc(e0.time)}. Repasa lo justo, come algo y confía en lo que has trabajado.` : 'Repasa lo justo, come algo y confía en lo que has trabajado.')
-    : `${cap1(dlong(e0.date))}${e0.time ? ' · ' + esc(e0.time) : ''}${es0 && es0.work > 0 ? ` · ${fmtH(es0.work, 0)} de estudio pendientes` : ''}`;
+    : `${cap1(dlong(e0.date))}${e0.time ? ' · ' + esc(e0.time) : ''}${es0 && es0.work > 0 ? ` · ${fmtH(es0.work, 0)} de estudio pendientes` : ''}${e0.reward ? `<br>🎁 Premio si sacas un ${num(e0.target, 1)}: ${esc(e0.reward)}` : ''}`;
   const big = n0 === 0 ? '<b>¡Hoy!</b>' : `<b>${n0}</b><small>${n0 === 1 ? 'día' : 'días'}</small>`;
   let h = `<div class="cdown" style="--c:${esc(s0.color)}">
     <button class="cd-main" data-act="open-exam" data-id="${e0.id}">
@@ -702,14 +708,15 @@ function heatLife(mins) {
   return h;
 }
 
-const PROG_TABS = [['horas', 'Horas'], ['memoria', 'Memoria'], ['stats', 'Estadísticas'], ['jardin', 'Jardín']];
+const PROG_TABS = [['horas', 'Horas'], ['memoria', 'Memoria'], ['stats', 'Números'], ['jardin', 'Jardín'], ['cromos', 'Cromos']];
 function viewProgreso() {
   setTop('Progreso');
-  let h = `<h1 class="lt">Progreso</h1><p class="lsub">Tus horas, lo que recuerdas, tus números y tus plantas</p>
+  let h = `<h1 class="lt">Progreso</h1><p class="lsub">Tus horas, lo que recuerdas, tus números, tus plantas y tus cromos</p>
     <div class="seg big ptabs" role="group">${PROG_TABS.map(([k, l]) => `<button data-act="prog" data-v="${k}" aria-pressed="${ui.prog === k}">${l}</button>`).join('')}</div>`;
   if (ui.prog === 'memoria') return h + memorySection();
   if (ui.prog === 'stats') return h + statsSection();
   if (ui.prog === 'jardin') return h + gardenSection();
+  if (ui.prog === 'cromos') return h + albumSection();
   return h + hoursSection();
 }
 
@@ -966,7 +973,7 @@ function viewExamenes() {
   const act = S.activeExams(state).sort((a, b) => a.date.localeCompare(b.date));
   const arch = state.exams.filter(e => e.status === 'archived').sort((a, b) => b.date.localeCompare(a.date));
   const est = new Map((state.plan?.estimates || []).map(e => [e.examId, e]));
-  let h = `<h1 class="lt">Exámenes</h1><p class="lsub">${act.length ? `${act.length} pendiente${act.length > 1 ? 's' : ''}` : 'Ninguno pendiente'}</p>`;
+  let h = `<h1 class="lt">Exámenes</h1><p class="lsub">${act.length ? `${act.length} pendiente${act.length > 1 ? 's' : ''}` : 'Ninguno pendiente'}</p>` + exTabs();
   if (!act.length) h += `<div class="card empty"><b>Sin exámenes</b>Crea el primero: asignatura, fecha y temas con sus páginas.<br><button class="btn" data-act="new-exam">Crear examen</button></div>`;
   else h += statusCard(state.plan) + '<div style="height:12px"></div>';
   for (const e of act) {
@@ -1009,9 +1016,10 @@ function viewExamen() {
   let h = `<h1 class="lt"><i class="subjdot" style="background:${esc(s.color)}"></i>${esc(s.name)}</h1>
     <p class="lsub">${cap1(dlong(e.date))} · ${esc(P.EXAM_TYPES[e.type]?.label || e.type)}${e.type === 'mixto' ? ` (${Math.round((e.theoryShare ?? .5) * 100)} % teoría)` : ''} · objetivo ${num(e.target, 1)} · importancia ${e.importance}</p>`;
   if (!archived && e.date >= today) { const n = daysBetween(today, e.date); h += `<div class="cd-inline" style="--c:${esc(s.color)}"><b>${n === 0 ? '¡Hoy!' : n}</b><span>${n === 0 ? 'Es hoy: tú puedes.' : n === 1 ? 'día: el examen es mañana' : 'días para el examen'}</span></div>`; }
+  h += `<button class="row nrow" data-act="open-notas" data-id="${e.subjectId}"><span class="rl">Notas de la asignatura<small>${(() => { const g = state.grades[e.subjectId]; if (!g) return 'Apunta tus notas y calcula la final'; const c = Gr.computeGrades(g); return c.finished ? `Nota final ${num(Gr.r2(c.final), 2)}` : c.provisional != null ? `Media de lo calificado ${num(Gr.r2(c.provisional), 2)}` : 'Sin notas todavía'; })()}</small></span><span class="chev">${chev(1)}</span></button>`;
   if (!archived && (e.startDate || e.finishDate)) h += `<p class="chips">${e.startDate ? `<span class="chip">Empiezo el ${dmed(e.startDate)}</span>` : ''}${e.finishDate ? `<span class="chip">Temario hasta el ${dmed(e.finishDate)}, luego solo repasos</span>` : ''}</p>`;
   if (!archived && e.date < today) {
-    h += `<div class="card"><b>¿Cómo fue?</b><p class="mut" style="font-size:15px;margin-top:4px">Si quieres, apunta la nota. Al archivarlo, su tiempo se reparte entre los demás exámenes.</p>
+    h += `<div class="card"><b>¿Cómo fue?</b>${e.reward ? `<p style="font-size:15px;margin-top:4px">🎁 Si llegas a tu ${num(e.target, 1)}: <b>${esc(e.reward)}</b></p>` : ''}<p class="mut" style="font-size:15px;margin-top:4px">Si quieres, apunta la nota. Al archivarlo, su tiempo se reparte entre los demás exámenes.</p>
       <div class="field"><span>Nota (opcional)</span><input class="inp" id="gradeIn" type="number" inputmode="decimal" min="0" max="10" step="0.1" placeholder="7,5"></div>
       <div class="actions"><button class="btn wide" data-act="archive" data-id="${e.id}">Archivar examen</button></div></div>`;
   }
@@ -1136,6 +1144,7 @@ function viewEditor() {
     <label class="field"><span>Tipo</span><select class="inp" data-f="type">${TYPES.map(([k, l]) => `<option value="${k}"${k === e.type ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
     ${e.type === 'mixto' ? `<label class="field"><span>Teoría: ${Math.round((e.theoryShare ?? .5) * 100)} %</span><input type="range" min="0" max="100" step="5" data-f="theoryPct" value="${Math.round((e.theoryShare ?? .5) * 100)}"></label>` : ''}
     <div class="field"><span>Nota objetivo</span><div class="stepper"><button type="button" data-act="step" data-f="target" data-d="-0.5">−</button><b>${num(e.target, 1)}</b><button type="button" data-act="step" data-f="target" data-d="0.5">+</button></div></div>
+    <label class="field"><span>Tu premio si superas el objetivo (opcional)</span><input class="inp" data-f="reward" value="${esc(e.reward || '')}" placeholder="Ir al cine, una cena, ese libro…" autocomplete="off"></label>
     <div class="field"><span>Importancia del examen</span>${seg('importance', [['baja', 'Baja'], ['media', 'Media'], ['alta', 'Alta']], e.importance)}</div>
     <div class="field"><span>Dificultad global</span>${seg('difficulty', [['facil', 'Fácil'], ['media', 'Media'], ['dificil', 'Difícil']], e.difficulty)}</div>
   </div>
@@ -1372,7 +1381,9 @@ function openSheet(html) {
   sheetKind = ui.sheet?.kind ?? null;
 }
 function closeSheet() {
+  const wasReward = ui.sheet?.kind === 'reward';
   ui.sheet = null; sheetKind = null;
+  if (wasReward && ui.rewardQueue.length) setTimeout(nextReward, 320);
   const wrap = $('#sheet');
   if (wrap.hidden || wrap.classList.contains('closing')) return;
   wrap.classList.add('closing');
@@ -1797,6 +1808,21 @@ async function onClick(ev) {
     }
     case 'water': return waterPlant(id);
     case 'prog': ui.prog = b.dataset.v; render(); return;
+    case 'extab': ui.exTab = b.dataset.v; render(); return;
+    case 'open-notas': closeSheet(); openNotas(id); return;
+    case 'new-subject': return newSubjectSheet();
+    case 'ns-save': { const n = $('#nsName').value.trim(); if (!n) { toast('Escribe el nombre'); return; } const sj = S.saveSubject(state, { name: n.slice(0, 60), color: S.nextColor(state) }); closeSheet(); await S.save(state); openNotas(sj.id); return; }
+    case 'g-add-comp': { const g = gradesOf(ui.notasId); g.components.push({ id: S.uid('gc'), name: 'Nuevo apartado', weight: 0, min: null }); return saveNotas(true); }
+    case 'g-del-comp': { const g = gradesOf(ui.notasId); const c = g.components.find(x => x.id === id); if (!c) return; if (g.items.some(i => i.compId === id) && !confirm(`¿Borrar «${c.name}» y sus notas?`)) return; g.components = g.components.filter(x => x.id !== id); g.items = g.items.filter(i => i.compId !== id); return saveNotas(true); }
+    case 'g-add-item': { const g = gradesOf(ui.notasId); const n = g.items.filter(i => i.compId === id).length; g.items.push({ id: S.uid('gi'), compId: id, name: `Nota ${n + 1}`, grade: null, weight: 1 }); return saveNotas(true); }
+    case 'g-del-item': { const g = gradesOf(ui.notasId); g.items = g.items.filter(i => i.id !== id); return saveNotas(true); }
+    case 'g-target': { const g = gradesOf(ui.notasId); g.target = Math.max(5, Math.min(10, (Number(g.target) || 7) + Number(b.dataset.d))); return saveNotas(true); }
+    case 'g-import': { const e = S.examOf(state, id); const g = gradesOf(ui.notasId); if (!e?.result || e.result.grade == null) return; const comp = g.components.find(c => /exam/i.test(c.name)) || [...g.components].sort((a, c) => c.weight - a.weight)[0]; if (!comp) { toast('Añade antes un apartado'); return; } g.items.push({ id: S.uid('gi'), compId: comp.id, name: `Examen del ${dmed(e.date)}`, grade: e.result.grade, weight: 1, examId: e.id }); return saveNotas(true, `Nota añadida a «${comp.name}»`); }
+    case 'g-skip-import': { const g = gradesOf(ui.notasId); g.skipped = [...(g.skipped || []), id]; return saveNotas(true); }
+    case 'open-pack': { const f = $('#sheet .flip'); if (f && !f.classList.contains('open')) { f.classList.add('open'); burst(f.closest('.rw').dataset.big === '1' ? 70 : 34); $('#rwNext').hidden = false; } return; }
+    case 'rw-next': closeSheet(); return;
+    case 'card': return cardSheet(id);
+    case 'prog-cromos': go('progreso', { prog: 'cromos' }); return;
     case 'stats': ui.stats = b.dataset.v; ui.statsOffset = 0; render(); return;
     case 'stats-nav': ui.statsOffset += Number(b.dataset.d); render(); return;
     case 'phases-auto': ui.editor.exam.phases = null; for (const t of ui.editor.topics) delete t.phases; rerenderEditor(); return;
@@ -1952,12 +1978,14 @@ function lastLogUndo() { const l = state.log[state.log.length - 1]; return l ? {
 
 async function onInput(ev) {
   const el = ev.target;
+  if (el.dataset.g && ui.view === 'notas') return gradeInput(el);
   if (ui.view === 'editor' && ui.editor) {
     if (el.dataset.f) {
       const f = el.dataset.f, e = ui.editor.exam;
       if (f === 'subjectName') ui.editor.subjectName = el.value;
       else if (f === 'paste') { ui.editor.paste = el.value; return; }
       else if (f === 'date' || f === 'time') e[f] = el.value;
+      else if (f === 'reward') { e.reward = el.value.slice(0, 80); return; }
       else if (f === 'theoryPct') { e.theoryShare = Number(el.value) / 100; el.closest('.field').querySelector('span').textContent = `Teoría: ${el.value} %`; }
       else if (f === 'dailyCapHours') e.dailyCapHours = el.value ? readNum(el.value) : null;
       else if (f === 'eveOtherMin') e.eveOtherMin = el.value === '' ? 90 : Math.max(0, readNum(el.value));
@@ -2003,6 +2031,13 @@ async function onChange(ev) {
     if (el.dataset.calib === 'examId') ui.calib.topicId = '';
     if (el.dataset.calib !== 'phase') { const t = S.topicOf(state, ui.calib.topicId); const seq = t ? P.topicPhases(t, S.examOf(state, ui.calib.examId)).seq : [1, 2, 3, 5]; if (!seq.includes(Number(ui.calib.phase))) ui.calib.phase = String(seq[0] || 1); }
     return calibStartSheet(ui.calib.subjectId);
+  }
+  if (el.dataset.g && ui.view === 'notas') {
+    clearTimeout(gradeSaveT);
+    const won = R.checkRewards(state.rewards, rewardCtx());
+    await S.save(state);
+    if (won.length) { ui.rewardQueue.push(...won); nextReward(); }
+    return;
   }
   if (el.id === 'rApply' && ui.rate) { ui.rate.apply = el.checked; return; }
   if (el.dataset.set) { state.settings[el.dataset.set] = el.checked; return commit(null); }
@@ -2189,4 +2224,210 @@ function registerSW() {
   }).catch(() => {});
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloaded) { reloaded = true; location.reload(); } });
+}
+
+/* ------------------------------------------------------------ BIOCROMOS */
+function rewardCtx() {
+  const exams = state.exams.filter(e => e.result && e.result.grade != null).map(e => ({ id: e.id, subject: subjOf(e.subjectId).name, target: e.target, grade: e.result.grade, reward: e.reward }));
+  const subjects = Object.entries(state.grades || {}).map(([id, g]) => { const c = Gr.computeGrades(g); return { id, name: subjOf(id).name, reached: c.reachedTarget, grade: c.final, target: c.target, reward: g.reward }; });
+  return { today, log: state.log, pendingToday: tasksOn(today).length, addDays: P.addDays, exams, subjects };
+}
+
+function cardHTML(c, { big = false } = {}) {
+  return `<span class="bc r-${c.r}${big ? ' big' : ''}"><span class="bc-r">${R.RARITY[c.r]}</span><span class="bc-e" aria-hidden="true">${c.e}</span><b class="bc-n">${esc(c.name)}</b>${big ? `<span class="bc-f">${esc(c.fact)}</span>` : ''}</span>`;
+}
+
+function gameStrip(list, logs) {
+  const rw = state.rewards;
+  const doneN = logs.filter(l => l.status !== 'skipped' && (l.minutes || 0) > 0).length;
+  const skipped = logs.some(l => l.status === 'skipped');
+  const total = doneN + list.length + logs.filter(l => l.status === 'skipped').length;
+  const got = rw.days[today];
+  const streak = R.streakOf(rw, got ? today : P.addDays(today, -1), P.addDays);
+  const owned = Object.keys(rw.cards).length;
+  if (got) {
+    const c = R.CARD[got];
+    return `<button class="game done" data-act="prog-cromos"><span class="gpack" aria-hidden="true">${c.e}</span><span class="gtx"><b>¡Día completado!</b><small>Sobre de hoy: ${esc(c.name)} · álbum ${owned}/${R.CARDS.length}</small></span>${streak > 1 ? `<span class="gstreak">🔥 ${streak}</span>` : ''}</button>`;
+  }
+  if (!total) return '';
+  const dots = Array.from({ length: Math.min(total, 10) }, (_, i) => `<i class="${i < doneN ? 'on' : ''}"></i>`).join('');
+  const msg = skipped ? 'Hoy has saltado una tarea: el sobre de hoy se queda cerrado. Mañana, otro.'
+    : list.length === 1 ? 'Te queda <b>una tarea</b> para abrir el sobre de hoy' : `Completa las <b>${list.length} tareas</b> de hoy y abre un sobre de Biocromos`;
+  const st = streak ? `🔥 ${streak} día${streak > 1 ? 's' : ''} seguido${streak > 1 ? 's' : ''} · ${7 - streak % 7} más para un cromo raro` : '7 días completos seguidos = un cromo raro';
+  return `<button class="game" data-act="prog-cromos"><span class="gpack" aria-hidden="true">🎴</span><span class="gtx"><span class="gmsg">${msg}</span><span class="gdots">${dots}</span><small>${st}</small></span></button>`;
+}
+
+function albumSection() {
+  const rw = state.rewards;
+  const owned = R.CARDS.filter(c => rw.cards[c.id]).length;
+  let h = `<div class="card albhead"><div class="albn"><b>${owned}</b><span>/ ${R.CARDS.length} Biocromos</span></div>
+    <div class="bar"><i style="width:${owned / R.CARDS.length * 100}%"></i></div>
+    <ul class="rules"><li><b>Completa todas las tareas del día</b> → un sobre (cromo común, y a veces uno raro).</li>
+    <li><b>7 días completos seguidos</b> → un cromo raro.</li>
+    <li><b>Supera tu nota objetivo</b> en un examen o en la nota final de una asignatura → un cromo legendario y el premio que te pusiste.</li></ul>
+    ${owned === R.CARDS.length ? '<p class="albdone">🏆 ¡Álbum completo! Eres oficialmente una máquina de la biotecnología.</p>' : ''}</div>`;
+  for (const r of ['comun', 'rara', 'legendaria']) {
+    const cs = R.CARDS.filter(c => c.r === r);
+    h += `<h2 class="sh">${R.RARITY[r] === 'Común' ? 'Comunes' : R.RARITY[r] === 'Rara' ? 'Raras' : 'Legendarias'} <small class="mut">${cs.filter(c => rw.cards[c.id]).length}/${cs.length}</small></h2><div class="album">`;
+    h += cs.map(c => rw.cards[c.id]
+      ? `<button class="slot" data-act="card" data-id="${c.id}">${cardHTML(c)}${rw.cards[c.id].n > 1 ? `<i class="dupn">×${rw.cards[c.id].n}</i>` : ''}</button>`
+      : `<span class="slot locked r-${r}" aria-label="Cromo sin conseguir"><span>?</span></span>`).join('');
+    h += '</div>';
+  }
+  return h;
+}
+
+const WHY = { day: 'día completado', streak: 'racha de 7 días', exam: 'objetivo superado en un examen', subject: 'nota final por encima del objetivo' };
+function cardSheet(id) {
+  const c = R.CARD[id], got = state.rewards.cards[id]; if (!c || !got) return;
+  ui.sheet = { kind: 'card' };
+  openSheet(`<div class="cardview">${cardHTML(c, { big: true })}</div><p class="hint" style="text-align:center">Conseguido el ${dmed(got.date)} · ${WHY[got.why] || ''}${got.n > 1 ? ` · lo tienes ×${got.n}` : ''}</p><div class="actions"><button class="btn wide" data-act="close">Cerrar</button></div>`);
+}
+
+function nextReward() { const w = ui.rewardQueue.shift(); if (w) rewardSheet(w); }
+function rewardSheet(w) {
+  ui.sheet = { kind: 'reward' };
+  const big = w.kind === 'exam' || w.kind === 'subject';
+  const f2 = x => num(Gr.r2(x), 2);
+  const title = w.kind === 'day' ? '¡Día completado!' : w.kind === 'streak' ? `¡${w.streak} días seguidos!` : `¡Objetivo superado en ${esc(w.label)}!`;
+  const sub = w.kind === 'day' ? `${w.streak > 1 ? `🔥 ${w.streak} días seguidos. ` : ''}Todas las tareas de hoy, hechas. Te has ganado un sobre.`
+    : w.kind === 'streak' ? 'Una semana entera sin fallar un día merece un cromo raro.'
+    : `${w.kind === 'exam' ? 'Has sacado' : 'Tu nota final es'} un ${f2(w.grade)} y tu objetivo era ${num(w.target, 1)}. Cromo legendario.`;
+  openSheet(`<div class="rw" data-big="${big ? 1 : 0}"><h2>${title}</h2><p class="sub">${sub}</p>
+    ${w.reward ? `<div class="prize">🎁 Te has ganado: <b>${esc(w.reward)}</b></div>` : ''}
+    <div class="flipwrap"><button class="flip${big ? ' gold' : ''}" data-act="open-pack" aria-label="Abrir el sobre">
+      <span class="face back"><span class="packart" aria-hidden="true">🧬</span><b>Biocromos</b><small>Toca para abrir</small></span>
+      <span class="face front">${cardHTML(w.card, { big: true })}${w.dup ? `<small class="dupnote">Repetido: ya lo tenías (×${state.rewards.cards[w.card.id].n})</small>` : ''}</span>
+    </button></div>
+    <div class="actions"><button class="btn wide" id="rwNext" data-act="rw-next" hidden>${ui.rewardQueue.length ? 'Siguiente' : 'Guardar en el álbum'}</button></div></div>`);
+  if (big) setTimeout(() => burst(50), 250);
+}
+
+function burst(n) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const box = document.createElement('div'); box.className = 'confetti'; box.setAttribute('aria-hidden', 'true');
+  const cols = ['#ffcc00', '#ff8a3d', '#4cb963', '#26a98d', '#6f8cff', '#ff6fa1'];
+  for (let i = 0; i < n; i++) {
+    const p = document.createElement('i');
+    p.style.cssText = `left:${50 + (Math.random() - .5) * 70}%;background:${cols[i % cols.length]};--dx:${(Math.random() - .5) * 220}px;--dy:${-(160 + Math.random() * 260)}px;--rot:${(Math.random() - .5) * 900}deg;animation-delay:${Math.random() * 120}ms`;
+    box.appendChild(p);
+  }
+  document.body.appendChild(box);
+  setTimeout(() => box.remove(), 2000);
+}
+
+/* ---------------------------------------------------------------- NOTAS */
+function exTabs() {
+  return `<div class="seg big" role="group"><button data-act="extab" data-v="examenes" aria-pressed="${ui.exTab !== 'notas'}">Exámenes</button><button data-act="extab" data-v="notas" aria-pressed="${ui.exTab === 'notas'}">Notas</button></div>`;
+}
+
+function gradesOf(sid) {
+  if (!state.grades[sid]) {
+    const ex = state.exams.filter(e => e.subjectId === sid).sort((a, b) => b.date.localeCompare(a.date))[0];
+    state.grades[sid] = Gr.emptyGrades(Math.max(5, ex?.target ?? 7));
+  }
+  return state.grades[sid];
+}
+function openNotas(sid) { if (!S.subjectOf(state, sid)) return; ui.notasId = sid; go('notas'); }
+async function saveNotas(full, msg) { if (full) return commit(msg || null); await S.save(state); }
+const n2 = x => num(Gr.r2(x), 2);
+const gfmt = x => (x == null ? '' : String(x).replace('.', ','));
+
+function viewNotasList() {
+  setTop('Exámenes', { actions: `<button class="txt-btn" data-act="new-subject">+ Asignatura</button>` });
+  let h = `<h1 class="lt">Exámenes</h1><p class="lsub">Tus notas y la nota final de cada asignatura</p>` + exTabs();
+  const subs = [...state.subjects].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  if (!subs.length) return h + `<div class="card empty"><b>Sin asignaturas</b>Añade una para apuntar sus notas y calcular la final con los porcentajes de la guía docente.<br><button class="btn" data-act="new-subject">Añadir asignatura</button></div>`;
+  for (const s of subs) {
+    const g = state.grades[s.id], c = g ? Gr.computeGrades(g) : null;
+    const val = c?.finished ? c.final : c?.provisional;
+    const lab = c?.finished ? 'Nota final' : c?.provisional != null ? `Media provisional · evaluado el ${num(c.gradedWeight, 0)} %` : 'Sin notas todavía';
+    h += `<button class="ecard gcard" data-act="open-notas" data-id="${s.id}" style="--c:${esc(s.color)}"><span class="eblob"></span>
+      <div class="gtop"><div><h3>${esc(s.name)}</h3><p class="meta">${lab}${g ? ` · objetivo ${num(g.target, 1)}` : ''}</p></div><b class="gbig${c?.finished ? ' fin' : ''}">${val == null ? '–' : n2(val)}</b></div>
+      ${c ? `<div class="bar"><i style="width:${Math.min(100, c.gradedWeight)}%;background:${esc(s.color)}"></i></div>` : ''}
+      ${c?.reachedTarget ? '<p class="gok">🏆 Objetivo superado</p>' : ''}</button>`;
+  }
+  return h;
+}
+
+function newSubjectSheet() {
+  ui.sheet = { kind: 'new-subject' };
+  openSheet(`<h2>Nueva asignatura</h2><p class="sub">Para apuntar sus notas aunque aún no tenga examen en la agenda.</p>
+    <label class="field"><span>Nombre</span><input class="inp" id="nsName" placeholder="Biotecnología Vegetal" autocomplete="off"></label>
+    <div class="actions"><button class="btn sec" data-act="close">Cancelar</button><button class="btn" data-act="ns-save">Crear</button></div>`);
+}
+
+function notasSummary(g) {
+  const c = Gr.computeGrades(g);
+  const big = c.finished ? n2(c.final) : c.provisional != null ? n2(c.provisional) : '–';
+  const lab = c.finished ? 'Nota final' : c.provisional != null ? 'Media de lo calificado' : 'Aún sin notas';
+  const L = [];
+  if (c.gradedWeight > 0 && !c.finished) L.push(`Llevas asegurados <b>${n2(c.secured)}</b> puntos de 10: has evaluado el ${num(c.gradedWeight, 0)} % de la asignatura.`);
+  if (!c.finished && c.pendingWeight > 0 && c.target != null) {
+    if (c.needed <= 0) L.push(`🎉 Tu objetivo (${num(c.target, 1)}) ya está asegurado, pase lo que pase en lo que queda.`);
+    else if (c.needed > 10) L.push(`Con lo que queda, el máximo posible es <b>${n2(c.maxPossible)}</b>: tu objetivo de ${num(c.target, 1)} ya no se alcanza. Puedes bajarlo arriba.`);
+    else L.push(`Para llegar a tu <b>${num(c.target, 1)}</b> necesitas una media de <b>${n2(c.needed)}</b> en lo que te queda (${num(c.pendingWeight, 0)} % de la nota).`);
+    if (c.passNeeded > 10) L.push('⚠️ Ni con un 10 en lo que queda llegarías al 5.');
+    else if (c.passNeeded > 0 && c.target > 5) L.push(`Para aprobar (5): una media de ${n2(c.passNeeded)}.`);
+  }
+  for (const comp of c.components) if (comp.min != null && !comp.done) L.push(`En «${esc(comp.name)}» necesitas al menos un ${num(comp.min, 1)} para que haga media.`);
+  for (const comp of c.belowMin) L.push(`⚠️ No llegas al mínimo de ${num(comp.min, 1)} en «${esc(comp.name)}» (tienes ${n2(comp.avg)}). Según tu guía docente, la asignatura podría quedar suspensa aunque la media dé más: compruébalo.`);
+  if (c.finished) L.push(c.reachedTarget ? `🏆 ¡Objetivo superado! Tu objetivo era un ${num(c.target, 1)}.` : c.final >= 5 && !c.belowMin.length ? `Aprobada. Tu objetivo era un ${num(c.target, 1)}.` : '');
+  if (Math.abs(c.weightSum - 100) > 0.01) L.push(`⚠️ Los apartados suman ${num(c.weightSum, 1)} %, no 100 %. Revisa los porcentajes de la guía docente.`);
+  return `<div class="gsum card${c.reachedTarget ? ' win' : ''}"><div class="gsh"><small>${lab}</small><b>${big}</b></div>${c.gradedWeight > 0 ? `<div class="bar"><i style="width:${Math.min(100, c.gradedWeight)}%"></i></div>` : ''}${L.filter(Boolean).map(x => `<p>${x}</p>`).join('')}</div>`;
+}
+
+function viewNotas() {
+  const sid = ui.notasId, s = S.subjectOf(state, sid);
+  if (!s) { ui.view = 'examenes'; return viewExamenes(); }
+  setTop(s.name, { back: true });
+  const g = gradesOf(sid), c = Gr.computeGrades(g);
+  let h = `<h1 class="lt"><i class="subjdot" style="background:${esc(s.color)}"></i>${esc(s.name)}</h1><p class="lsub">Notas y evaluación</p>`;
+  h += `<div id="gsum">${notasSummary(g)}</div>`;
+  for (const e of state.exams.filter(e => e.subjectId === sid && e.result?.grade != null && !g.items.some(i => i.examId === e.id) && !(g.skipped || []).includes(e.id))) {
+    h += `<div class="banner"><p>Apuntaste un <b>${num(e.result.grade, 2)}</b> en el examen del ${dmed(e.date)}. ¿Lo añado a tus notas?</p><div class="row-gap"><button class="btn small" data-act="g-import" data-id="${e.id}">Añadir</button><button class="btn small sec" data-act="g-skip-import" data-id="${e.id}">No</button></div></div>`;
+  }
+  h += `<h2 class="sh">Objetivo</h2><div class="list">
+    <div class="row"><span class="rl">Nota final objetivo</span><div class="stepper"><button data-act="g-target" data-d="-0.5">−</button><b>${num(g.target, 1)}</b><button data-act="g-target" data-d="0.5">+</button></div></div>
+    <label class="row"><span class="rl">Premio<small>Si la nota final supera el objetivo</small></span><input class="ginp gprize" data-g="reward" value="${esc(g.reward || '')}" placeholder="Opcional" maxlength="80"></label></div>`;
+  h += `<h2 class="sh">Evaluación</h2>`;
+  for (const comp of c.components) {
+    h += `<div class="gcomp card">
+      <div class="gch"><input class="ginp gname" data-g="cname" data-id="${comp.id}" value="${esc(comp.name)}" aria-label="Nombre del apartado" maxlength="40">
+        <label class="gpct"><input class="ginp num" data-g="cweight" data-id="${comp.id}" inputmode="decimal" value="${gfmt(comp.weight)}" aria-label="Porcentaje"><span>%</span></label>
+        <button class="gx" data-act="g-del-comp" data-id="${comp.id}" aria-label="Borrar apartado">×</button></div>
+      <label class="gmin"><span>Nota mínima para hacer media</span><input class="ginp num" data-g="cmin" data-id="${comp.id}" inputmode="decimal" value="${gfmt(comp.min)}" placeholder="—"></label>
+      ${comp.items.length ? `<div class="gitems"><div class="gihead"><span>Prueba</span><span>Nota</span><span>Peso</span><span></span></div>${comp.items.map(i => `<div class="gitem">
+        <input class="ginp" data-g="iname" data-id="${i.id}" value="${esc(i.name)}" aria-label="Nombre de la prueba" maxlength="40">
+        <input class="ginp num gg" data-g="igrade" data-id="${i.id}" inputmode="decimal" value="${gfmt(i.grade)}" placeholder="–" aria-label="Nota">
+        <input class="ginp num" data-g="iweight" data-id="${i.id}" inputmode="decimal" value="${gfmt(i.weight)}" aria-label="Peso dentro del apartado">
+        <button class="gx" data-act="g-del-item" data-id="${i.id}" aria-label="Borrar nota">×</button></div>`).join('')}</div>` : ''}
+      <div class="gfoot"><button class="txt-btn" data-act="g-add-item" data-id="${comp.id}">+ Añadir nota</button><span class="gavg" data-avg="${comp.id}">${comp.avg != null ? `Media: ${n2(comp.avg)}` : 'Sin nota aún'}</span></div>
+    </div>`;
+  }
+  h += `<div class="actions"><button class="btn sec wide" data-act="g-add-comp">+ Añadir apartado</button></div>
+    <p class="hint">Copia los apartados y porcentajes de la guía docente. Si una prueba aún no la has hecho, añádela <b>sin nota</b>: así la app sabe cuánto pesa lo que te queda. El <b>peso</b> reparte el apartado entre sus notas: dos parciales con peso 1 y 1 cuentan la mitad cada uno; con 1 y 2, el segundo cuenta el doble.</p>`;
+  return h;
+}
+
+let gradeSaveT = null;
+function gradeInput(el) {
+  const g = gradesOf(ui.notasId), k = el.dataset.g, id = el.dataset.id, v = el.value;
+  const nOrNull = x => { const t = String(x).trim(); if (t === '') return null; const n = readNum(t); return Math.max(0, n); };
+  if (k === 'reward') g.reward = v.slice(0, 80);
+  else if (k[0] === 'c') {
+    const c = g.components.find(x => x.id === id); if (!c) return;
+    if (k === 'cname') c.name = v.slice(0, 40);
+    if (k === 'cweight') c.weight = Math.min(100, nOrNull(v) ?? 0);
+    if (k === 'cmin') { const n = nOrNull(v); c.min = n == null ? null : Math.min(10, n); }
+  } else {
+    const i = g.items.find(x => x.id === id); if (!i) return;
+    if (k === 'iname') i.name = v.slice(0, 40);
+    if (k === 'igrade') { const n = nOrNull(v); i.grade = n == null ? null : Math.min(10, n); }
+    if (k === 'iweight') { const n = nOrNull(v); i.weight = n == null ? 1 : n; }
+  }
+  // actualiza el resumen y las medias sin repintar (no se pierde el foco ni el teclado)
+  const box = $('#gsum'); if (box) box.innerHTML = notasSummary(g);
+  for (const comp of Gr.computeGrades(g).components) { const sp = document.querySelector(`[data-avg="${comp.id}"]`); if (sp) sp.textContent = comp.avg != null ? `Media: ${n2(comp.avg)}` : 'Sin nota aún'; }
+  clearTimeout(gradeSaveT); gradeSaveT = setTimeout(() => S.save(state), 400);
 }

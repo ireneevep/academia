@@ -1,9 +1,10 @@
 /* Academia · datos. Todo vive en este dispositivo: IndexedDB con copia en localStorage.
    Aquí están las acciones que cambian el estado; después de cada una se recalcula el plan. */
 import * as P from './planner.js';
+import { emptyRewards } from './rewards.js';
 
 const DB = 'academia', STORE = 'kv', KEY = 'state', LS = 'academia-state';
-export const SCHEMA = 3;
+export const SCHEMA = 4;
 
 export const SUBJECT_COLORS = ['#ff8a5b', '#26a98d', '#7a8cf0', '#e2709f', '#9b7ff0', '#e6a019', '#5aaa5f', '#45a6d1', '#a09a8c'];
 
@@ -40,7 +41,9 @@ export function emptyState() {
     dismissed: [],
     checkins: {},        // fecha → { energy 1–5, focus 1–5 }
     challenges: {},      // fecha → true (reto del día hecho)
-    calibrations: []     // mediciones «Calcular cuánto tardo»
+    calibrations: [],    // mediciones «Calcular cuánto tardo»
+    grades: {},          // asignatura → { target, components, items } (notas)
+    rewards: emptyRewards() // biocromos ganados
   };
 }
 
@@ -96,11 +99,12 @@ export function migrate(data) {
   s.availability = { ...base.availability, ...(data.availability || {}) };
   s.availability.overrides = s.availability.overrides || {};
   for (const k of ['subjects', 'exams', 'topics', 'speeds', 'assessments', 'sessions', 'pinned', 'log', 'dismissed', 'calibrations']) if (!Array.isArray(s[k])) s[k] = [];
-  for (const k of ['progress', 'examProgress', 'checkins', 'challenges']) if (!s[k] || typeof s[k] !== 'object') s[k] = {};
+  for (const k of ['progress', 'examProgress', 'checkins', 'challenges', 'grades']) if (!s[k] || typeof s[k] !== 'object') s[k] = {};
   // v3: las fases son automáticas por defecto. Las de la v2 que eran las de serie pasan a automáticas.
   if ((Number(data.schema) || 0) < 3) {
     for (const e of s.exams) if (Array.isArray(e.phases) && e.phases.map(Number).join() === '1,2,3,4') delete e.phases;
   }
+  s.rewards = { ...emptyRewards(), ...(data.rewards && typeof data.rewards === 'object' ? data.rewards : {}) };
   s.schema = SCHEMA;
   return s;
 }
