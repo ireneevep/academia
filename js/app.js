@@ -4,7 +4,7 @@ import * as S from './store.js';
 import * as C from './coach.js';
 import * as G from './garden.js';
 
-const VERSION = '3.1.0';
+const VERSION = '3.2.0';
 let state = null;
 let today = S.todayISO();
 const ui = {
@@ -256,6 +256,7 @@ function viewHoy() {
   if (!S.activeExams(state).length) {
     return h + `<div class="card empty"><b>Empieza por un examen</b>Añade la fecha, los temas y sus páginas. Academia calcula las horas, te dice si el plan cabe y organiza cada día.<br><button class="btn" data-act="new-exam">Crear examen</button></div>` + archivedHint();
   }
+  if (isToday) h += countdownCard();
   if (isToday) { h += checkinCard(); h += statusCard(plan); h += banners(); h += deepCard(); }
   const pct = planned ? Math.min(100, Math.round(doneMin / planned * 100)) : 0;
   h += `<div class="bubbles-row">
@@ -272,6 +273,26 @@ function viewHoy() {
   }
   if (logs.length) h += `<p class="hint">Toca algo registrado para ver tu valoración o deshacerlo.</p>`;
   return h;
+}
+
+/** Cuenta atrás: el examen más cercano en grande y los siguientes en burbujas. */
+function countdownCard() {
+  const next = S.activeExams(state).filter(e => e.date >= today).sort((a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || ''));
+  if (!next.length) return '';
+  const est = new Map((state.plan?.estimates || []).map(x => [x.examId, x]));
+  const [e0, ...rest] = next;
+  const s0 = subjOf(e0.subjectId), n0 = daysBetween(today, e0.date), es0 = est.get(e0.id);
+  const msg = n0 === 0 ? `¡Hoy es tu examen de <b>${esc(s0.name)}</b>!` : n0 === 1 ? `Mañana es tu examen de <b>${esc(s0.name)}</b>` : `Te quedan <b>${n0} días</b> para tu examen de <b>${esc(s0.name)}</b>`;
+  const sub = n0 === 0 ? (e0.time ? `A las ${esc(e0.time)}. Repasa lo justo, come algo y confía en lo que has trabajado.` : 'Repasa lo justo, come algo y confía en lo que has trabajado.')
+    : `${cap1(dlong(e0.date))}${e0.time ? ' · ' + esc(e0.time) : ''}${es0 && es0.work > 0 ? ` · ${fmtH(es0.work, 0)} de estudio pendientes` : ''}`;
+  const big = n0 === 0 ? '<b>¡Hoy!</b>' : `<b>${n0}</b><small>${n0 === 1 ? 'día' : 'días'}</small>`;
+  let h = `<div class="cdown" style="--c:${esc(s0.color)}">
+    <button class="cd-main" data-act="open-exam" data-id="${e0.id}">
+      <span class="cd-num${n0 === 0 ? ' today' : ''}">${big}</span>
+      <span class="cd-txt"><span class="cd-msg">${msg}</span><span class="cd-sub">${sub}</span></span>
+    </button>`;
+  if (rest.length) h += `<div class="cd-rest">${rest.map(e => { const s = subjOf(e.subjectId), n = daysBetween(today, e.date); return `<button class="cd-pill" data-act="open-exam" data-id="${e.id}" style="--c:${esc(s.color)}"><b>${n === 1 ? 'mañana' : n + ' d'}</b><span>${esc(s.name)}</span></button>`; }).join('')}</div>`;
+  return h + '</div>';
 }
 
 /** Línea de tiempo al estilo de un planificador visual: hora, cápsula de color y tarea. */
@@ -987,6 +1008,7 @@ function viewExamen() {
   const topics = S.topicsOf(state, e.id);
   let h = `<h1 class="lt"><i class="subjdot" style="background:${esc(s.color)}"></i>${esc(s.name)}</h1>
     <p class="lsub">${cap1(dlong(e.date))} · ${esc(P.EXAM_TYPES[e.type]?.label || e.type)}${e.type === 'mixto' ? ` (${Math.round((e.theoryShare ?? .5) * 100)} % teoría)` : ''} · objetivo ${num(e.target, 1)} · importancia ${e.importance}</p>`;
+  if (!archived && e.date >= today) { const n = daysBetween(today, e.date); h += `<div class="cd-inline" style="--c:${esc(s.color)}"><b>${n === 0 ? '¡Hoy!' : n}</b><span>${n === 0 ? 'Es hoy: tú puedes.' : n === 1 ? 'día: el examen es mañana' : 'días para el examen'}</span></div>`; }
   if (!archived && (e.startDate || e.finishDate)) h += `<p class="chips">${e.startDate ? `<span class="chip">Empiezo el ${dmed(e.startDate)}</span>` : ''}${e.finishDate ? `<span class="chip">Temario hasta el ${dmed(e.finishDate)}, luego solo repasos</span>` : ''}</p>`;
   if (!archived && e.date < today) {
     h += `<div class="card"><b>¿Cómo fue?</b><p class="mut" style="font-size:15px;margin-top:4px">Si quieres, apunta la nota. Al archivarlo, su tiempo se reparte entre los demás exámenes.</p>
@@ -1273,6 +1295,12 @@ function viewAjustes() {
   h += `<h2 class="sh">Velocidades <button data-act="speeds-reset">Restablecer</button></h2>`;
   h += speedTable(null, 'pages') + `<div style="height:10px"></div>` + speedTable(null, 'exercises');
   h += `<p class="hint">Páginas (o ejercicios) por hora en cada fase. En esquemas y memorización cuentan las páginas del material original que cubres. Son estimaciones de partida, no estadísticas: se calibran con tus sesiones, separadas por la dificultad que notas al acabar.</p>`;
+  h += `<details class="card evid"><summary>¿De dónde salen estas cifras?</summary>
+    <p>Lo único bien medido es la <b>velocidad de lectura</b>: un adulto lee no ficción en inglés a unas 238 palabras/min de media (Brysbaert, 2019), y mucho más despacio cuando el texto es difícil o la meta es estudiar.</p>
+    <p>El estimador de carga de trabajo de Rice y Wake Forest (una síntesis, no un experimento) da para leer <i>resolviendo y cuestionando</i>: 130 / 90 / 65 palabras/min sin conceptos nuevos / con algunos / con muchos. En una página densa de libro (~750 palabras) eso son unas 10 / 7 / 5 páginas/h.</p>
+    <p>Comprensión en Academia: fácil 8 (≈100 pal./min), media 5 (≈62, como «muchos conceptos nuevos»), difícil 3 (≈37). Difícil está por debajo de esa tabla a propósito: sus autores creen que subestima el tiempo real, y aquí Comprensión incluye volver atrás, buscar y anotar.</p>
+    <p><b>Límites:</b> está medido en inglés, con lectores nativos y en sesiones cortas. Para esquemas y memorización no hay estudios que cronometren cuánto se tarda: esas cifras son criterio de la app. Y lo que más cambia las páginas/h es la <b>densidad</b>: unas diapositivas se leen muchísimo más rápido que un libro. Por eso lo fiable es <b>«Calcular cuánto tardo»</b> en cada asignatura.</p>
+  </details>`;
   h += `<h2 class="sh">Velocidad aprendida</h2><div class="list"><div class="row"><span class="rl">Aplicar sola<small>Si no, te pregunta antes de cambiarla</small></span><label class="switch"><input type="checkbox" data-set="autoSpeed" ${st.autoSpeed ? 'checked' : ''}><i></i></label></div>
     ${props.map((p, i) => `<div class="row"><span class="rl" style="font-size:15px">${proposalText(p)}</span><div class="row-gap"><button class="btn small" data-act="speed-accept" data-i="${i}">Usar</button><button class="btn small sec" data-act="speed-dismiss" data-i="${i}">No</button></div></div>`).join('')}
     ${props.length ? '' : `<div class="row"><span class="rl mut" style="font-size:15px">Sin propuestas: hacen falta al menos 3 h registradas por fase y dificultad, y una diferencia de más del 15 %.</span></div>`}</div>`;

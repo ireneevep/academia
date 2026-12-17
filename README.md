@@ -6,6 +6,13 @@ Es una web estática (PWA): no necesita servidor ni base de datos. Se instala en
 
 Esta es la **v3 «local primero»**: fases 1–6 del PRD (datos, motor, agenda, progreso y repasos), más fases automáticas, medición de tu ritmo por asignatura, check-in diario con técnicas de estudio adaptadas, prompts para Claude, jardín, estadísticas, pomodoro, calendarios de horas y curva del olvido. La sincronización con Supabase queda para después. La app no llama a ninguna IA: prepara los prompts para que los pegues tú en Claude con tus apuntes.
 
+## Novedades de la v3.2
+
+| Cambio | Qué hace |
+|---|---|
+| **Cuenta atrás** | En «Hoy»: «Te quedan 5 días para tu examen de…», con la fecha y las horas pendientes; los siguientes exámenes en burbujas. También en la ficha de cada examen. |
+| **¿De dónde salen las velocidades?** | En Ajustes → Velocidades, una nota compara los valores de Comprensión con la velocidad de lectura medida (Brysbaert, 2019) y con el estimador de carga de trabajo de Rice/Wake Forest, y explica sus límites. |
+
 ## Novedades de la v3.1
 
 | Cambio | Cómo funciona |
