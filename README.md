@@ -6,6 +6,15 @@ Es una web estática (PWA): no necesita servidor ni base de datos. Se instala en
 
 Esta es la **v3 «local primero»**: fases 1–6 del PRD (datos, motor, agenda, progreso y repasos), más fases automáticas, medición de tu ritmo por asignatura, check-in diario con técnicas de estudio adaptadas, prompts para Claude, jardín, estadísticas, pomodoro, calendarios de horas y curva del olvido. La sincronización con Supabase queda para después. La app no llama a ninguna IA: prepara los prompts para que los pegues tú en Claude con tus apuntes.
 
+## Novedades de la v3.4
+
+| Cambio | Qué hace |
+|---|---|
+| **Álbum grande** | 148 Biocromos en 9 colecciones (organismos modelo, la célula, moléculas, técnicas, genética, biotecnología vegetal, ómicas, hitos y científicas y científicos), numerados como un álbum de verdad. |
+| **Sobres de 5 cromos** | Cada día completo abre un sobre de 5. En cada hueco, la mitad de las veces sale uno que ya tienes, así que hay muchos repetidos. 7 días seguidos dan un sobre con un raro seguro; superar tu objetivo, un sobre dorado con un legendario nuevo; completar una colección, un sobre de regalo. |
+| **Cambiar repetidos** | 5 repetidos → 1 común que no tengas; 12 → 1 raro; 30 → 1 legendario. |
+| **Frase del día** | En una tarjeta bajo la fecha, encima de la semana. Hay 80 y no se repite ninguna hasta que salen todas. La primera vez que abres la app cada día aparece con una animación. |
+
 ## Novedades de la v3.3
 
 | Cambio | Qué hace |

@@ -224,7 +224,7 @@ const PHRASES = [
   'Explícalo en voz alta: si te lo entiendes a ti, te lo entiende el examen.',
   'Hoy no es día de ser perfecta, es día de ser constante.',
   'La planta no crece si no la riegas. Tus apuntes tampoco. 💧',
-  'Tienes un plan y el plan cabe. Solo tienes que seguirlo.',
+  'Tienes un plan: hoy no tienes que decidir qué hacer, solo hacerlo.',
   'Cada tema repasado es un tema que ya no da miedo.',
   'Mañana te alegrarás de lo que hagas hoy.',
   'Concentración de 25 minutos, recompensa de 5. Trato hecho.',
@@ -232,9 +232,69 @@ const PHRASES = [
   'Ser científica es tener curiosidad. Hoy, curiosidad por este tema.',
   'Lo que no entiendes hoy es justo lo que más vas a aprender.',
   'Despacio también se llega, sobre todo si no te paras.',
-  'Hoy toca ser la versión de ti que aprueba con nota. ✨'
+  'Hoy toca ser la versión de ti que aprueba con nota. ✨',
+  'Empieza por 5 minutos. Casi nunca se quedan en 5.',
+  'Hoy no buscas motivación: buscas empezar. La motivación llega sola.',
+  'Una página entendida de verdad vale más que diez subrayadas.',
+  'Si te bloqueas, cambia de técnica, no de idea: hoy también se estudia.',
+  'Tu cerebro no es un disco duro: es un músculo. Hoy toca entrenarlo.',
+  'Los genios también releían sus apuntes. Bueno, sus cuadernos.',
+  'Agrobacterium tardó millones de años en aprender a transformar plantas. Tú tienes hasta el examen. 🌿',
+  'Hoy siembras horas; en junio recoges notas.',
+  'Las dudas apuntadas hoy son preguntas resueltas mañana.',
+  'Cada vez que recuerdas algo sin mirar, se te queda un poco más fijo.',
+  'No pasa nada por ir lenta. Pasa algo si no vas.',
+  'Si lo puedes dibujar sin mirar, lo entiendes.',
+  'El examen no pregunta cuántas horas estudiaste, sino qué sabes. Hoy, aprende algo.',
+  'Hoy, móvil lejos y cabeza cerca.',
+  'Primero el café, luego la ciencia. ☕🧬',
+  'La constancia es aburrida y funciona. Las dos cosas a la vez.',
+  'Cada tarea tachada hoy es un sobre más cerca. 🎴',
+  'Tu futura yo, con bata en el laboratorio, te está mirando. Hazla sentir orgullosa.',
+  'Un error en el test de hoy es una pregunta que ya no fallarás.',
+  'Que hoy cueste no significa que no sirva: suele significar lo contrario.',
+  'Repasar no es releer: es intentar recordar y comprobar.',
+  'El ADN se replica con un error cada muchos millones de bases. Tú no necesitas tanta precisión: solo constancia.',
+  'Respira hondo. Un tema detrás de otro.',
+  'Lo que hoy es un lío, en dos semanas será «esto ya lo sé».',
+  'Haz hoy lo que dentro de un mes te gustaría haber hecho.',
+  'Nadie entiende la fotosíntesis a la primera. Ni la PCR. Ni nada. Por eso se repasa.',
+  'Estudiar bien no es estudiar mucho: es estudiar de forma activa.',
+  'Termina el día con algo hecho, aunque sea pequeño.',
+  'Hoy tu único rival es la versión de ti que no empezó.',
+  'Los cromos no se consiguen solos. Las notas tampoco. 😉',
+  'Mezcla temas cuando hagas ejercicios: así aprendes también a elegir el método.',
+  'Antes de abrir los apuntes, escribe lo que recuerdas. Te sorprenderás.',
+  'Hoy importa más terminar que hacerlo perfecto.',
+  'Dormir bien también es estudiar: la memoria se consolida mientras duermes.',
+  'Un mal día de estudio sigue siendo un día de estudio.',
+  'Pregúntate «¿por qué?» una vez más de lo normal. Ahí está la comprensión.',
+  'Eres más capaz de lo que crees cuando miras todo el temario de golpe. Mira solo lo de hoy.',
+  'Bien hecho por abrir la app. El siguiente paso es la primera tarea.',
+  'Las grandes científicas también tuvieron exámenes. Y también los aprobaron.',
+  'Pequeñas victorias diarias, gran nota final.',
+  'Hoy no es para ser brillante: es para ser constante. Lo brillante viene después.',
+  'Lee, cierra, recuerda, comprueba. Cuatro pasos que valen oro.',
+  'Si un tema se te resiste, hoy dale más tiempo, no más miedo.',
+  'Tu esfuerzo de hoy no se ve todavía, pero está ahí. Como un gen que aún no se expresa.',
+  'Cada repaso empuja la curva del olvido un poco más lejos.',
+  'Haz que hoy cuente. Aunque sea un poco.',
+  'Estás construyendo algo grande, ladrillo a ladrillo. 🧱',
+  'Céntrate en la próxima tarea, no en todas.'
 ];
-export function dailyPhrase(date) { return PHRASES[hashStr('f' + date) % PHRASES.length]; }
+/** Frase del día: recorre todas en un orden barajado, así que no se repite ninguna hasta que salen todas. */
+let ORDER = null;
+export function dailyPhrase(date) {
+  if (!ORDER) {
+    ORDER = PHRASES.map((_, i) => i);
+    let h = hashStr('frases');
+    for (let i = ORDER.length - 1; i > 0; i--) { h = Math.imul(h ^ (h >>> 13), 2654435761) >>> 0; const j = h % (i + 1); [ORDER[i], ORDER[j]] = [ORDER[j], ORDER[i]]; }
+  }
+  const [y, m, d] = String(date).slice(0, 10).split('-').map(Number);
+  const n = Math.round(Date.UTC(y, m - 1, d) / 86400000);
+  return PHRASES[ORDER[((n % ORDER.length) + ORDER.length) % ORDER.length]];
+}
+export const PHRASE_COUNT = PHRASES.length;
 
 /** Reto del día, elegido según lo que tienes hoy en la agenda. ctx: { tasks, examTypes:Set, dueTopic, mood } */
 export function dailyChallenge(date, ctx = {}) {

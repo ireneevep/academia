@@ -6,7 +6,7 @@ import * as G from './garden.js';
 import * as Gr from './grades.js';
 import * as R from './rewards.js';
 
-const VERSION = '3.3.0';
+const VERSION = '3.4.0';
 let state = null;
 let today = S.todayISO();
 const ui = {
@@ -256,7 +256,7 @@ function viewHoy() {
   const planned = list.reduce((s, t) => s + t.minutes, 0) + logs.reduce((s, l) => s + (l.plannedMinutes || 0), 0);
   const doneMin = logs.filter(l => l.status !== 'skipped').reduce((s, l) => s + (l.minutes || 0), 0);
   const [, m, d] = parts(sel);
-  let h = `<div class="hero-date"><h1 class="lt">${cap1(DAYS[P.weekday(P.toDay(sel))])} <span>${d}</span></h1><p class="lsub">${cap1(MONTHS[m - 1])}${isToday ? ' · hoy' : sel < today ? ' · ya pasó' : ''}</p>${isToday && S.activeExams(state).length ? `<p class="phrase">${esc(C.dailyPhrase(today))}</p>` : ''}</div>`;
+  let h = `<div class="hero-date"><h1 class="lt">${cap1(DAYS[P.weekday(P.toDay(sel))])} <span>${d}</span></h1><p class="lsub">${cap1(MONTHS[m - 1])}${isToday ? ' · hoy' : sel < today ? ' · ya pasó' : ''}</p></div>${isToday ? phraseCard() : ''}`;
   h += weekStrip(sel);
   if (!S.activeExams(state).length) {
     return h + `<div class="card empty"><b>Empieza por un examen</b>Añade la fecha, los temas y sus páginas. Academia calcula las horas, te dice si el plan cabe y organiza cada día.<br><button class="btn" data-act="new-exam">Crear examen</button></div>` + archivedHint();
@@ -279,6 +279,15 @@ function viewHoy() {
   }
   if (logs.length) h += `<p class="hint">Toca algo registrado para ver tu valoración o deshacerlo.</p>`;
   return h;
+}
+
+/** Frase del día, bajo la fecha. La primera vez que abres la app cada día aparece con una pequeña animación. */
+function phraseCard() {
+  let fresh = false;
+  try { if (localStorage.getItem('academia-frase') !== today) { fresh = true; localStorage.setItem('academia-frase', today); } } catch (e) {}
+  // si la pantalla se repinta justo al abrir (p. ej. al recalcular), la animación no se pierde
+  if (fresh) ui.phraseAnimUntil = Date.now() + 1200; else if (Date.now() < (ui.phraseAnimUntil || 0)) fresh = true;
+  return `<figure class="qcard${fresh ? ' fresh' : ''}"><span class="qmark" aria-hidden="true">“</span><blockquote>${esc(C.dailyPhrase(today))}</blockquote><figcaption>Frase del día</figcaption></figure>`;
 }
 
 /** Cuenta atrás: el examen más cercano en grande y los siguientes en burbujas. */
@@ -1819,7 +1828,20 @@ async function onClick(ev) {
     case 'g-target': { const g = gradesOf(ui.notasId); g.target = Math.max(5, Math.min(10, (Number(g.target) || 7) + Number(b.dataset.d))); return saveNotas(true); }
     case 'g-import': { const e = S.examOf(state, id); const g = gradesOf(ui.notasId); if (!e?.result || e.result.grade == null) return; const comp = g.components.find(c => /exam/i.test(c.name)) || [...g.components].sort((a, c) => c.weight - a.weight)[0]; if (!comp) { toast('Añade antes un apartado'); return; } g.items.push({ id: S.uid('gi'), compId: comp.id, name: `Examen del ${dmed(e.date)}`, grade: e.result.grade, weight: 1, examId: e.id }); return saveNotas(true, `Nota añadida a «${comp.name}»`); }
     case 'g-skip-import': { const g = gradesOf(ui.notasId); g.skipped = [...(g.skipped || []), id]; return saveNotas(true); }
-    case 'open-pack': { const f = $('#sheet .flip'); if (f && !f.classList.contains('open')) { f.classList.add('open'); burst(f.closest('.rw').dataset.big === '1' ? 70 : 34); $('#rwNext').hidden = false; } return; }
+    case 'open-pack': {
+      const st = $('#sheet .packstage'); if (!st || st.classList.contains('open')) return;
+      st.classList.add('open');
+      const rd = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      setTimeout(() => { burst(st.closest('.rw').dataset.big === '1' ? 70 : 30); $('#sheet .packsum').hidden = false; $('#rwNext').hidden = false; }, rd ? 0 : 1300);
+      return;
+    }
+    case 'trade': {
+      const c = R.trade(state.rewards, b.dataset.v, today); if (!c) return;
+      await S.save(state); render();
+      ui.sheet = { kind: 'card' };
+      openSheet(`<h2 style="text-align:center">¡Cambio hecho!</h2><p class="sub" style="text-align:center">${R.TRADE[b.dataset.v]} repetidos por un cromo nuevo</p><div class="cardview">${cardHTML(c, { big: true })}</div><div class="actions"><button class="btn wide" data-act="close">Al álbum</button></div>`);
+      burst(30); return;
+    }
     case 'rw-next': closeSheet(); return;
     case 'card': return cardSheet(id);
     case 'prog-cromos': go('progreso', { prog: 'cromos' }); return;
@@ -2234,7 +2256,7 @@ function rewardCtx() {
 }
 
 function cardHTML(c, { big = false } = {}) {
-  return `<span class="bc r-${c.r}${big ? ' big' : ''}"><span class="bc-r">${R.RARITY[c.r]}</span><span class="bc-e" aria-hidden="true">${c.e}</span><b class="bc-n">${esc(c.name)}</b>${big ? `<span class="bc-f">${esc(c.fact)}</span>` : ''}</span>`;
+  return `<span class="bc r-${c.r}${big ? ' big' : ''}"><span class="bc-r"><i>#${String(c.no).padStart(3, '0')}</i>${R.RARITY[c.r]}</span><span class="bc-e" aria-hidden="true">${c.e}</span><b class="bc-n">${esc(c.name)}</b>${big ? `<span class="bc-c">${esc(R.COLLECTION[c.col])}</span><span class="bc-f">${esc(c.fact)}</span>` : ''}</span>`;
 }
 
 function gameStrip(list, logs) {
@@ -2246,38 +2268,44 @@ function gameStrip(list, logs) {
   const streak = R.streakOf(rw, got ? today : P.addDays(today, -1), P.addDays);
   const owned = Object.keys(rw.cards).length;
   if (got) {
-    const c = R.CARD[got];
-    return `<button class="game done" data-act="prog-cromos"><span class="gpack" aria-hidden="true">${c.e}</span><span class="gtx"><b>¡Día completado!</b><small>Sobre de hoy: ${esc(c.name)} · álbum ${owned}/${R.CARDS.length}</small></span>${streak > 1 ? `<span class="gstreak">🔥 ${streak}</span>` : ''}</button>`;
+    return `<button class="game done" data-act="prog-cromos"><span class="gpack" aria-hidden="true">${R.CARD[got[0]]?.e || '🎴'}</span><span class="gtx"><b>¡Día completado!</b><small>Sobre de hoy abierto · álbum ${owned}/${R.CARDS.length}</small></span>${streak > 1 ? `<span class="gstreak">🔥 ${streak}</span>` : ''}</button>`;
   }
   if (!total) return '';
   const dots = Array.from({ length: Math.min(total, 10) }, (_, i) => `<i class="${i < doneN ? 'on' : ''}"></i>`).join('');
   const msg = skipped ? 'Hoy has saltado una tarea: el sobre de hoy se queda cerrado. Mañana, otro.'
-    : list.length === 1 ? 'Te queda <b>una tarea</b> para abrir el sobre de hoy' : `Completa las <b>${list.length} tareas</b> de hoy y abre un sobre de Biocromos`;
-  const st = streak ? `🔥 ${streak} día${streak > 1 ? 's' : ''} seguido${streak > 1 ? 's' : ''} · ${7 - streak % 7} más para un cromo raro` : '7 días completos seguidos = un cromo raro';
+    : list.length === 1 ? 'Te queda <b>una tarea</b> para abrir el sobre de hoy' : `Completa las <b>${list.length} tareas</b> de hoy y abre un sobre de ${R.PACK_SIZE} Biocromos`;
+  const st = streak ? `🔥 ${streak} día${streak > 1 ? 's' : ''} seguido${streak > 1 ? 's' : ''} · ${7 - streak % 7} más para un sobre especial` : '7 días completos seguidos = sobre especial con un raro seguro';
   return `<button class="game" data-act="prog-cromos"><span class="gpack" aria-hidden="true">🎴</span><span class="gtx"><span class="gmsg">${msg}</span><span class="gdots">${dots}</span><small>${st}</small></span></button>`;
 }
 
 function albumSection() {
   const rw = state.rewards;
   const owned = R.CARDS.filter(c => rw.cards[c.id]).length;
+  const dups = R.dupCount(rw);
+  const tradeBtn = r => `<button class="btn small${R.canTrade(rw, r) ? '' : ' sec'}" data-act="trade" data-v="${r}" ${R.canTrade(rw, r) ? '' : 'disabled'}>${R.TRADE[r]} → 1 ${r === 'comun' ? 'común' : r === 'rara' ? 'raro' : 'legendario'}</button>`;
   let h = `<div class="card albhead"><div class="albn"><b>${owned}</b><span>/ ${R.CARDS.length} Biocromos</span></div>
     <div class="bar"><i style="width:${owned / R.CARDS.length * 100}%"></i></div>
-    <ul class="rules"><li><b>Completa todas las tareas del día</b> → un sobre (cromo común, y a veces uno raro).</li>
-    <li><b>7 días completos seguidos</b> → un cromo raro.</li>
-    <li><b>Supera tu nota objetivo</b> en un examen o en la nota final de una asignatura → un cromo legendario y el premio que te pusiste.</li></ul>
-    ${owned === R.CARDS.length ? '<p class="albdone">🏆 ¡Álbum completo! Eres oficialmente una máquina de la biotecnología.</p>' : ''}</div>`;
-  for (const r of ['comun', 'rara', 'legendaria']) {
-    const cs = R.CARDS.filter(c => c.r === r);
-    h += `<h2 class="sh">${R.RARITY[r] === 'Común' ? 'Comunes' : R.RARITY[r] === 'Rara' ? 'Raras' : 'Legendarias'} <small class="mut">${cs.filter(c => rw.cards[c.id]).length}/${cs.length}</small></h2><div class="album">`;
+    <div class="albstats"><span><b>${R.CARDS.filter(c => c.r === 'rara' && rw.cards[c.id]).length}</b>/${R.CARDS.filter(c => c.r === 'rara').length} raros</span><span><b>${R.CARDS.filter(c => c.r === 'legendaria' && rw.cards[c.id]).length}</b>/${R.CARDS.filter(c => c.r === 'legendaria').length} legendarios</span><span><b>${dups}</b> repetidos</span></div>
+    <details class="rulesd"><summary>Cómo se consiguen</summary><ul class="rules">
+    <li><b>Completa todas las tareas del día</b> → un sobre de ${R.PACK_SIZE} cromos (el quinto puede ser raro o, con mucha suerte, legendario).</li>
+    <li><b>7 días completos seguidos</b> → sobre especial con un raro seguro.</li>
+    <li><b>Supera tu nota objetivo</b> en un examen o en la nota final → sobre dorado con un legendario nuevo y tu premio.</li>
+    <li><b>Completa una colección</b> → sobre de regalo.</li>
+    <li>Ojo: <b>salen muchos repetidos</b>, como en los álbumes de verdad. Cámbialos aquí abajo.</li></ul></details></div>
+  <h2 class="sh">Cambiar repetidos</h2><div class="card trade"><p>Tienes <b>${dups}</b> repetido${dups === 1 ? '' : 's'}. Cámbialos por un cromo que <b>no</b> tengas.</p><div class="row-gap">${tradeBtn('comun')}${tradeBtn('rara')}${tradeBtn('legendaria')}</div></div>`;
+  if (owned === R.CARDS.length) h += '<p class="albdone card">🏆 ¡Álbum completo! Eres oficialmente una máquina de la biotecnología.</p>';
+  for (const [k, name] of R.COLLECTIONS) {
+    const cs = R.CARDS.filter(c => c.col === k), have = cs.filter(c => rw.cards[c.id]).length;
+    h += `<h2 class="sh">${esc(name)} <small class="mut">${rw.cols[k] ? '✓ ' : ''}${have}/${cs.length}</small></h2><div class="album">`;
     h += cs.map(c => rw.cards[c.id]
       ? `<button class="slot" data-act="card" data-id="${c.id}">${cardHTML(c)}${rw.cards[c.id].n > 1 ? `<i class="dupn">×${rw.cards[c.id].n}</i>` : ''}</button>`
-      : `<span class="slot locked r-${r}" aria-label="Cromo sin conseguir"><span>?</span></span>`).join('');
+      : `<span class="slot locked r-${c.r}" aria-label="Cromo ${c.no} sin conseguir"><span>${String(c.no).padStart(3, '0')}</span></span>`).join('');
     h += '</div>';
   }
   return h;
 }
 
-const WHY = { day: 'día completado', streak: 'racha de 7 días', exam: 'objetivo superado en un examen', subject: 'nota final por encima del objetivo' };
+const WHY = { day: 'día completado', streak: 'racha de 7 días', exam: 'objetivo superado en un examen', subject: 'nota final por encima del objetivo', collection: 'colección completada', trade: 'cambio de repetidos' };
 function cardSheet(id) {
   const c = R.CARD[id], got = state.rewards.cards[id]; if (!c || !got) return;
   ui.sheet = { kind: 'card' };
@@ -2289,17 +2317,20 @@ function rewardSheet(w) {
   ui.sheet = { kind: 'reward' };
   const big = w.kind === 'exam' || w.kind === 'subject';
   const f2 = x => num(Gr.r2(x), 2);
-  const title = w.kind === 'day' ? '¡Día completado!' : w.kind === 'streak' ? `¡${w.streak} días seguidos!` : `¡Objetivo superado en ${esc(w.label)}!`;
+  const title = w.kind === 'day' ? '¡Día completado!' : w.kind === 'streak' ? `¡${w.streak} días seguidos!` : w.kind === 'collection' ? '¡Colección completa!' : `¡Objetivo superado en ${esc(w.label)}!`;
   const sub = w.kind === 'day' ? `${w.streak > 1 ? `🔥 ${w.streak} días seguidos. ` : ''}Todas las tareas de hoy, hechas. Te has ganado un sobre.`
-    : w.kind === 'streak' ? 'Una semana entera sin fallar un día merece un cromo raro.'
-    : `${w.kind === 'exam' ? 'Has sacado' : 'Tu nota final es'} un ${f2(w.grade)} y tu objetivo era ${num(w.target, 1)}. Cromo legendario.`;
+    : w.kind === 'streak' ? 'Una semana entera sin fallar un día: sobre especial con un raro seguro.'
+    : w.kind === 'collection' ? `Has completado «${esc(w.label)}». Sobre de regalo.`
+    : `${w.kind === 'exam' ? 'Has sacado' : 'Tu nota final es'} un ${f2(w.grade)} y tu objetivo era ${num(w.target, 1)}. Sobre dorado con un legendario.`;
+  const nNew = w.cards.filter(x => !x.dup).length;
   openSheet(`<div class="rw" data-big="${big ? 1 : 0}"><h2>${title}</h2><p class="sub">${sub}</p>
     ${w.reward ? `<div class="prize">🎁 Te has ganado: <b>${esc(w.reward)}</b></div>` : ''}
-    <div class="flipwrap"><button class="flip${big ? ' gold' : ''}" data-act="open-pack" aria-label="Abrir el sobre">
-      <span class="face back"><span class="packart" aria-hidden="true">🧬</span><b>Biocromos</b><small>Toca para abrir</small></span>
-      <span class="face front">${cardHTML(w.card, { big: true })}${w.dup ? `<small class="dupnote">Repetido: ya lo tenías (×${state.rewards.cards[w.card.id].n})</small>` : ''}</span>
-    </button></div>
-    <div class="actions"><button class="btn wide" id="rwNext" data-act="rw-next" hidden>${ui.rewardQueue.length ? 'Siguiente' : 'Guardar en el álbum'}</button></div></div>`);
+    <div class="packstage">
+      <button class="pack${big ? ' gold' : w.kind === 'streak' ? ' blue' : ''}" data-act="open-pack" aria-label="Abrir el sobre"><span class="tear"></span><span class="packart" aria-hidden="true">🧬</span><b>Biocromos</b><small>${R.PACK_SIZE} cromos · toca para abrir</small></span></button>
+      <div class="fan">${w.cards.map((x, i) => `<div class="fcard" style="--i:${i}"><div class="fin">${cardHTML(x.card)}<span class="badge ${x.dup ? 'dup' : 'new'}">${x.dup ? `Repe ×${x.n}` : '¡Nuevo!'}</span></div></div>`).join('')}</div>
+    </div>
+    <p class="packsum" hidden>${nNew ? `<b>${nNew} nuevo${nNew > 1 ? 's' : ''}</b>` : '<b>Ninguno nuevo</b>'} · ${w.cards.length - nNew} repetido${w.cards.length - nNew === 1 ? '' : 's'}${nNew ? '' : '. Mala suerte… ¡cámbialos en el álbum!'}</p>
+    <div class="actions"><button class="btn wide" id="rwNext" data-act="rw-next" hidden>${ui.rewardQueue.length ? 'Siguiente sobre' : 'Guardar en el álbum'}</button></div></div>`);
   if (big) setTimeout(() => burst(50), 250);
 }
 

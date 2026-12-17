@@ -1,7 +1,7 @@
 /* Academia · datos. Todo vive en este dispositivo: IndexedDB con copia en localStorage.
    Aquí están las acciones que cambian el estado; después de cada una se recalcula el plan. */
 import * as P from './planner.js';
-import { emptyRewards } from './rewards.js';
+import { emptyRewards, normalizeRewards } from './rewards.js';
 
 const DB = 'academia', STORE = 'kv', KEY = 'state', LS = 'academia-state';
 export const SCHEMA = 4;
@@ -104,7 +104,7 @@ export function migrate(data) {
   if ((Number(data.schema) || 0) < 3) {
     for (const e of s.exams) if (Array.isArray(e.phases) && e.phases.map(Number).join() === '1,2,3,4') delete e.phases;
   }
-  s.rewards = { ...emptyRewards(), ...(data.rewards && typeof data.rewards === 'object' ? data.rewards : {}) };
+  s.rewards = normalizeRewards(data.rewards && typeof data.rewards === 'object' ? data.rewards : null);
   s.schema = SCHEMA;
   return s;
 }

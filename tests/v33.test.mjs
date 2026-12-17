@@ -46,34 +46,70 @@ test('notas: mínimo no alcanzado y porcentajes que no suman 100', () => {
 const day = (d, extra = {}) => ({ today: d, log: [], pendingToday: 0, addDays, exams: [], subjects: [], ...extra });
 const logDone = d => ({ date: d, status: 'done', minutes: 50 });
 
-test('cromos: día completo da un sobre una sola vez; saltar o dejar tareas no', () => {
+test('cromos: día completo da un sobre de 5 una sola vez; saltar o dejar tareas no', () => {
   const rw = R.emptyRewards();
   assert.equal(R.checkRewards(rw, day('2026-12-01', { log: [logDone('2026-12-01')], pendingToday: 1 })).length, 0);
   assert.equal(R.checkRewards(rw, day('2026-12-01', { log: [logDone('2026-12-01'), { date: '2026-12-01', status: 'skipped', minutes: 0 }] })).length, 0);
   const w = R.checkRewards(rw, day('2026-12-01', { log: [logDone('2026-12-01')] }));
-  assert.equal(w.length, 1); assert.equal(w[0].kind, 'day');
+  assert.equal(w.length, 1); assert.equal(w[0].kind, 'day'); assert.equal(w[0].cards.length, R.PACK_SIZE);
+  assert.equal(new Set(w[0].cards.map(x => x.card.id)).size, R.PACK_SIZE);   // sin repetir dentro del sobre
   assert.equal(R.checkRewards(rw, day('2026-12-01', { log: [logDone('2026-12-01')] })).length, 0);
 });
 
-test('cromos: 7 días seguidos dan además un cromo raro; sin repetidos hasta completar', () => {
+test('cromos: álbum grande, muchos repetidos y racha de 7 con raro seguro', () => {
+  assert.ok(R.CARDS.length >= 140);
+  assert.equal(new Set(R.CARDS.map(c => c.id)).size, R.CARDS.length);
+  for (const c of R.CARDS) assert.ok(R.COLLECTION[c.col] && R.RARITY[c.r] && c.fact.length > 20, c.id);
   const rw = R.emptyRewards();
   let all = [];
-  for (let i = 0; i < 7; i++) { const d = addDays('2026-12-01', i); all = all.concat(R.checkRewards(rw, day(d, { log: [logDone(d)] }))); }
+  for (let i = 0; i < 60; i++) { const d = addDays('2026-12-01', i); all = all.concat(R.checkRewards(rw, day(d, { log: [logDone(d)] }))); }
   const streak = all.filter(w => w.kind === 'streak');
-  assert.equal(streak.length, 1); assert.equal(streak[0].streak, 7); assert.equal(streak[0].card.r, 'rara');
-  assert.equal(new Set(all.map(w => w.card.id)).size, all.length);   // ninguno repetido
-  for (let i = 7; i < 60; i++) { const d = addDays('2026-12-01', i); R.checkRewards(rw, day(d, { log: [logDone(d)] })); }
-  assert.ok(Object.keys(rw.cards).length >= R.CARDS.filter(c => c.r !== 'legendaria').length);
+  assert.equal(streak.length, 8);
+  assert.ok(streak.every(w => w.cards.some(x => x.card.r === 'rara')));
+  const cards = all.flatMap(w => w.cards);
+  const dupRate = cards.filter(x => x.dup).length / cards.length;
+  assert.ok(dupRate > 0.5, 'repetidos ' + dupRate);
+  // mismo día, mismo sobre (determinista)
+  const a = R.openPack(R.emptyRewards(), 'dia2027-01-01', '2027-01-01', 'day').map(x => x.card.id);
+  const b = R.openPack(R.emptyRewards(), 'dia2027-01-01', '2027-01-01', 'day').map(x => x.card.id);
+  assert.deepEqual(a, b);
 });
 
-test('cromos: superar el objetivo da un legendario con tu premio, una vez', () => {
+test('cromos: cambiar repetidos por uno nuevo', () => {
+  const rw = R.emptyRewards();
+  rw.cards.ecoli = { n: 4 }; rw.cards.pcr = { n: 3 };       // 5 repetidos
+  assert.equal(R.dupCount(rw), 5);
+  assert.ok(R.canTrade(rw, 'comun')); assert.ok(!R.canTrade(rw, 'rara'));
+  const c = R.trade(rw, 'comun', '2026-12-01');
+  assert.equal(c.r, 'comun'); assert.equal(rw.cards[c.id].n, 1);
+  assert.equal(R.dupCount(rw), 0);
+});
+
+test('cromos: superar el objetivo da un legendario nuevo con tu premio, una vez', () => {
   const rw = R.emptyRewards();
   const ex = [{ id: 'e1', subject: 'Biotecnología Vegetal', target: 7, grade: 6.9, reward: 'cine' }];
   assert.equal(R.checkRewards(rw, day('2026-12-01', { exams: ex })).length, 0);
   ex[0].grade = 7.4;
   const w = R.checkRewards(rw, day('2026-12-01', { exams: ex }));
-  assert.equal(w.length, 1); assert.equal(w[0].card.r, 'legendaria'); assert.equal(w[0].reward, 'cine');
+  assert.equal(w.length, 1); assert.equal(w[0].reward, 'cine');
+  assert.ok(w[0].cards.some(x => x.card.r === 'legendaria' && !x.dup));
   assert.equal(R.checkRewards(rw, day('2026-12-02', { exams: ex })).length, 0);
+});
+
+test('cromos: colección completa da un sobre de regalo; datos de la v3.3 se convierten', () => {
+  const rw = R.emptyRewards();
+  for (const c of R.CARDS.filter(c => c.col === 'hit')) rw.cards[c.id] = { n: 1 };
+  const w = R.checkRewards(rw, day('2026-12-01'));
+  assert.ok(w.some(x => x.kind === 'collection' && x.label === R.COLLECTION.hit));
+  const old = R.normalizeRewards({ days: { '2026-12-01': 'ecoli' }, cards: { ecoli: { n: 1 }, inventado: { n: 1 } } });
+  assert.deepEqual(old.days['2026-12-01'], ['ecoli']); assert.ok(!old.cards.inventado); assert.deepEqual(old.cols, {});
+});
+
+test('frase del día: no se repite hasta que salen todas', async () => {
+  const C = await import('../js/coach.js');
+  const seen = new Set();
+  for (let i = 0; i < C.PHRASE_COUNT; i++) seen.add(C.dailyPhrase(addDays('2026-12-01', i)));
+  assert.equal(seen.size, C.PHRASE_COUNT);
 });
 
 test('migración a v4: añade notas y cromos sin tocar lo demás', () => {
