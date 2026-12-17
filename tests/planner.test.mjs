@@ -197,17 +197,22 @@ test(`propiedades del motor en ${CASES} casos aleatorios`, () => {
     // capacidad
     const byDay = new Map();
     for (const t of pl.tasks) byDay.set(t.date, (byDay.get(t.date) || 0) + t.minutes);
-    for (const [d, m] of byDay) assert.ok(m <= P.dayHours(inp, d) * 60 + 1e-6, `capacidad ${d}: ${m} · ${ctx}`);
+    // capacidad: solo se puede pasar, como último recurso para no dejar un bloque corto, en menos de un bloque mínimo
+    const mbk = inp.settings?.minBlock ?? 30;
+    for (const [d, m] of byDay) {
+      const over = m - P.dayHours(inp, d) * 60;
+      if (over > 1e-6) assert.ok(over < mbk && pl.tasks.some(t => t.date === d && t.overCap) && pl.days.find(x => x.date === d)?.overloaded, `capacidad ${d}: ${m} · ${ctx}`);
+    }
     // nada después del examen ni antes de hoy
     for (const t of pl.tasks) { assert.ok(t.date < examById.get(t.examId).date, `después del examen · ${ctx}`); assert.ok(t.date >= T); }
     // conservación
     if (!pl.unplaced.length) {
       for (const est of pl.estimates) for (const tp of est.topics) for (const f of tp.seq) {
-        const planned = sumBy(pl.tasks.filter(t => t.topicId === tp.id && t.kind === 'phase' && t.phase === f), t => t.minutes);
+        const planned = sumBy(pl.tasks.filter(t => t.topicId === tp.id && t.kind === 'phase' && t.phase === f), t => t.minutes - (t.padded || 0));
         assert.ok(Math.abs(planned - tp.minutes[f]) <= 15, `conservación ${tp.id} fase ${f}: ${planned} vs ${tp.minutes[f]} · ${ctx}`);
       }
       for (const est of pl.estimates) {
-        const planned = sumBy(pl.tasks.filter(t => t.examId === est.examId), t => t.minutes);
+        const planned = sumBy(pl.tasks.filter(t => t.examId === est.examId), t => t.minutes - (t.padded || 0));
         assert.ok(Math.abs(planned - est.work) <= 15, `conservación examen ${est.examId}: ${planned} vs ${est.work} · ${ctx}`);
       }
     }
@@ -246,6 +251,10 @@ test(`propiedades del motor en ${CASES} casos aleatorios`, () => {
       const others = sumBy(pl.tasks.filter(t => t.date === eve && t.examId !== e.id && examById.get(t.examId).date !== e.date && !(examById.get(t.examId).eveExclusive !== false && P.addDays(examById.get(t.examId).date, -1) === eve)), t => t.minutes);
       assert.ok(others <= 90, `víspera de ${e.id} (${eve}): otras ${others} min · ${ctx}`);
     }
+    // bloque mínimo: ningún examen con menos de minBlock en un día (salvo tareas fijadas a mano)
+    const blk = new Map();
+    for (const t of pl.tasks) { const k = t.date + '|' + t.examId; blk.set(k, (blk.get(k) || 0) + t.minutes); }
+    for (const [k, m] of blk) if (!pl.tasks.some(t => t.pinned && t.date + '|' + t.examId === k)) assert.ok(m >= mbk - 1e-6, `bloque de ${m} min < mínimo ${mbk} (${k}) · ${ctx}`);
     // antiacumulación
     for (const d of byDay.keys()) {
       const subj = new Map();

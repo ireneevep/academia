@@ -3,7 +3,7 @@
    Recibe los datos y la fecha «hoy» y devuelve estimaciones, viabilidad y agenda.
    Los mismos datos producen siempre la misma agenda. */
 
-export const ENGINE_VERSION = '3.1.0';
+export const ENGINE_VERSION = '3.5.0';
 
 /* ------------------------------------------------------------------ fechas */
 const MS_DAY = 86400000;
@@ -963,6 +963,7 @@ export function schedule(input) {
     dayInfo.used = used;
     for (const t of mergeEvents(st, raw, d)) { t.seq = seq++; tasks.push(t); }
   }
+  enforceMinBlock(st, tasks, days);
   // lo que no se pudo colocar
   const unplaced = [];
   let lateMinutes = 0;
@@ -972,6 +973,150 @@ export function schedule(input) {
   }
   for (const t of tasks) if (t.late) lateMinutes += t.minutes;
   return { ctx, st, tasks, days, unplaced, lateMinutes };
+}
+
+/**
+ * Ningún bloque por debajo del mínimo: el trabajo de un examen en un día (su «bloque») suma al menos
+ * `minBlock`. Si un día queda una miga (lo último de una fase, un repaso corto…):
+ *  1. se junta con el mismo examen en el día más cercano en que ya se estudia, si cabe y no rompe
+ *     el orden de las fases, los repasos, el día de inicio ni el fin del temario;
+ *  2. si no, el bloque se alarga hasta el mínimo con el tiempo libre de ese día («termina y repasa»);
+ *  3. si tampoco hay hueco, la miga pasa a otro bloque de ese examen aunque no haya que juntarla con nada
+ *     (se busca cualquier día válido con sitio, aunque ese examen no se estudie ese día, y se alarga allí).
+ */
+function enforceMinBlock(st, tasks, days) {
+  const mb = st.settings.minBlock;
+  const dayIdx = new Map(days.map((di, i) => [di.date, i]));
+  const xOf = new Map(st.exs.map(x => [x.exam.id, x]));
+  const usedOn = date => tasks.reduce((t, k) => t + (k.date === date && !k.pinned ? k.minutes : 0), 0);
+  const capOn = date => { const i = dayIdx.get(date); return i == null ? 0 : days[i].capacity; };
+  const blockOn = (date, examId) => tasks.filter(t => t.date === date && t.examId === examId);
+  const eveBlocked = (date, x) => st.exs.some(y => y !== x && y.eve && y.E === toDay(date) + 1);
+  const subjectsOn = date => new Set(tasks.filter(t => t.date === date).map(t => t.subjectId));
+  const phaseLimit = x => (x.R > 0 ? x.P - 1 : x.E - 1);
+  const okFor = (t, b, x, group = [t]) => {
+    const bd = toDay(b);
+    if (bd < st.T || bd < x.S0 || bd >= x.E) return false;
+    const same = tasks.filter(k => !group.includes(k) && k.topicId && k.topicId === t.topicId);
+    if (t.kind === 'phase') {
+      if (bd > phaseLimit(x)) return false;
+      const pi = SEQ_PHASES.indexOf(t.phase);
+      for (const k of same) {
+        if (k.kind !== 'phase') continue;
+        const ki = SEQ_PHASES.indexOf(k.phase);
+        if (ki < pi && k.date > b) return false;
+        if (ki > pi && k.date < b) return false;
+      }
+      return true;
+    }
+    if (t.kind === 'review') {
+      for (const k of same) {
+        if (k.kind === 'phase' && k.date > b) return false;
+        if (k.kind === 'review' && !k.extra && !t.extra && ((k.reviewIndex < t.reviewIndex && k.date > b) || (k.reviewIndex > t.reviewIndex && k.date < b))) return false;
+      }
+      return true;
+    }
+    // repaso dirigido: cualquier día de la ventana final; simulacros y errores, solo donde ya hay de su tipo
+    if (t.kind === 'directed') return bd >= x.Wst || tasks.some(k => k !== t && k.examId === t.examId && k.date === b && k.phase === 'final');
+    return tasks.some(k => k !== t && k.examId === t.examId && k.date === b && k.kind === t.kind);
+  };
+  const move = (list, b) => {
+    for (const t of list) { t.date = b; t.id = `${b}·${String(t.id).split('·').slice(1).join('·')}`; t.joined = true; }
+  };
+  const pad = (list, add) => {
+    const t = list.filter(k => k.kind !== 'sim').sort((p, q) => q.minutes - p.minutes)[0] || list[0];
+    t.minutes += add; t.padded = (t.padded || 0) + add;
+    t.objective = `${t.objective} · Con el tiempo que sobre, repasa lo que acabas de ver`;
+  };
+  const skip = new Set();
+  for (let guard = 0; guard < 4 * tasks.length + 10; guard++) {
+    // el bloque más pequeño primero
+    const blocks = new Map();
+    for (const t of tasks) { const k = t.date + '\u0000' + t.examId; blocks.set(k, (blocks.get(k) || 0) + t.minutes); }
+    let bad = null;
+    for (const [k, m] of blocks) if (m < mb - EPS && !skip.has(k) && (!bad || m < bad.m || (m === bad.m && k < bad.k))) bad = { k, m };
+    if (!bad) break;
+    const [a, examId] = bad.k.split('\u0000');
+    const x = xOf.get(examId);
+    const list = blockOn(a, examId).filter(t => !t.pinned);
+    if (!x || !list.length || list.length !== blockOn(a, examId).length) { skip.add(bad.k); continue; }
+    const ad = toDay(a);
+    const tot = bad.m;
+    // 1. juntarlo con el mismo examen otro día
+    const cands = [...new Set(tasks.filter(t => t.examId === examId && t.date !== a).map(t => t.date))]
+      .sort((p, q) => Math.abs(toDay(p) - ad) - Math.abs(toDay(q) - ad) || (p < q ? -1 : 1));
+    const target = cands.find(b => usedOn(b) + tot <= capOn(b) + EPS && !eveBlocked(b, x) && list.every(t => okFor(t, b, x, list)));
+    if (target) { move(list, target); continue; }
+    // 2. alargarlo con el hueco libre del día
+    const spare = capOn(a) - usedOn(a);
+    if (spare >= mb - tot - EPS && !eveBlocked(a, x)) { pad(list, Math.round(mb - tot)); continue; }
+    // 3. otro día válido con sitio para un bloque entero
+    const anyDay = days.map(di => di.date).filter(b => b !== a && capOn(b) - usedOn(b) >= mb - EPS && !eveBlocked(b, x)
+      && (subjectsOn(b).has(x.subjectId) || subjectsOn(b).size < st.settings.maxSubjectsPerDay) && list.every(t => okFor(t, b, x, list)))
+      .sort((p, q) => Math.abs(toDay(p) - ad) - Math.abs(toDay(q) - ad) || (p < q ? -1 : 1))[0];
+    if (anyDay) { move(list, anyDay); if (blockOn(anyDay, examId).reduce((t, k) => t + k.minutes, 0) < mb - EPS) pad(list, Math.round(mb - tot)); continue; }
+    // 4. días llenos: intercambio. La miga va al día b con su examen, y el mismo tiempo de otro examen y
+    //    que está en ambos días pasa de b a a. Las horas de cada día no cambian.
+    if (!eveBlocked(a, x)) {
+      let done = false;
+      for (const b of cands) {
+        if (done) break;
+        if (eveBlocked(b, x) || st.exs.some(y => y.eve && y.E === toDay(b) + 1) || !list.every(t => okFor(t, b, x, list))) continue;
+        const ys = [...new Set(tasks.filter(t => t.date === b && t.examId !== examId && !t.pinned).map(t => t.examId))].filter(id => blockOn(a, id).length);
+        for (const yid of ys) {
+          const y = xOf.get(yid); if (!y) continue;
+          const yb = blockOn(b, yid); const ybTot = yb.reduce((t, k) => t + k.minutes, 0);
+          if (ybTot - tot < mb - EPS) continue;
+          const u = yb.filter(k => !k.pinned && k.kind !== 'sim' && k.minutes - tot >= Math.min(mb, k.minutes) - EPS && k.minutes > tot).sort((p, q) => q.minutes - p.minutes)[0];
+          if (!u) continue;
+          const piece = splitTask(u, tot, toDay(a) < toDay(b));
+          piece.date = a;
+          if (!okFor(piece, a, y)) { mergeBack(u, piece); continue; }
+          piece.id = `${a}·${String(u.id).split('·').slice(1).join('·')}·s${guard}`;
+          delete piece._orig;
+          tasks.push(piece);
+          move(list, b);
+          done = true; break;
+        }
+      }
+      if (done) continue;
+    }
+    // 5. último recurso (días llenos sin intercambio posible, casi siempre en planes que ya no caben):
+    //    se junta con su examen en el día válido más cercano aunque ese día se pase un poco de tus horas
+    //    (menos que un bloque mínimo). El día queda marcado como sobrecargado.
+    const opts = days.map(di => di.date).filter(b => b !== a && !eveBlocked(b, x) && list.every(t => okFor(t, b, x, list))
+      && (subjectsOn(b).has(x.subjectId) || subjectsOn(b).size < st.settings.maxSubjectsPerDay))
+      .map(b => { const have = blockOn(b, examId).reduce((t, k) => t + k.minutes, 0); const add = tot + Math.max(0, mb - (have + tot)); return { b, over: usedOn(b) + add - capOn(b), pad: Math.max(0, mb - (have + tot)) }; })
+      .filter(o => o.over < mb - EPS)
+      .sort((p, q) => p.over - q.over || Math.abs(toDay(p.b) - ad) - Math.abs(toDay(q.b) - ad) || (p.b < q.b ? -1 : 1));
+    if (opts.length) {
+      const { b, pad: pd } = opts[0];
+      move(list, b); if (pd > 0) pad(list, Math.round(pd));
+      if (usedOn(b) > capOn(b) + EPS) { for (const t of list) t.overCap = true; const i = dayIdx.get(b); if (i != null) days[i].overloaded = true; }
+      continue;
+    }
+    skip.add(bad.k);
+  }
+  for (const di of days) di.used = usedOn(di.date);
+  tasks.sort((p, q) => (p.date < q.date ? -1 : p.date > q.date ? 1 : 0) || (p.seq ?? 0) - (q.seq ?? 0));
+}
+
+/** Saca `m` minutos de una tarea (del principio o del final de sus páginas) como tarea aparte. */
+function splitTask(u, m, fromStart) {
+  const total = u.minutes, piece = { ...u, minutes: m, block: null };
+  u.minutes = total - m;
+  if (u.kind === 'phase' && u.unitTo > u.unitFrom) {
+    const span = u.unitTo - u.unitFrom, cut = fromStart ? u.unitFrom + span * m / total : u.unitTo - span * m / total;
+    const suf = (/ \([^)]* pasadas\)$/.exec(u.objective) || [''])[0];
+    piece._orig = { u: { unitFrom: u.unitFrom, unitTo: u.unitTo, units: u.units, objective: u.objective } };
+    if (fromStart) { piece.unitFrom = u.unitFrom; piece.unitTo = cut; u.unitFrom = cut; } else { piece.unitFrom = cut; piece.unitTo = u.unitTo; u.unitTo = cut; }
+    for (const t of [u, piece]) { t.units = t.unitTo - t.unitFrom; t.objective = `${phaseVerb(t.phase, t.unit)} ${fmtUnits(t.unit, t.unitFrom, t.unitTo)}${suf}`; }
+  }
+  return piece;
+}
+function mergeBack(u, piece) {
+  u.minutes += piece.minutes;
+  if (piece._orig) Object.assign(u, piece._orig.u);
 }
 
 /** Une los trozos del mismo trabajo en el día y los parte en bloques de ≤ 90 min. */

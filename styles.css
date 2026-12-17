@@ -725,3 +725,22 @@ body.sub::after{opacity:0}
 .album .slot{border-radius:13px}
 .slot.locked span{font-size:13px}
 .fan .bc-n{font-size:12px}
+
+/* ---- el día por asignaturas (sin horario) ---- */
+.tline.blocks{gap:14px}
+.dblock{background:var(--card);border-radius:24px;box-shadow:var(--shadow);padding:12px 12px 8px;position:relative;overflow:hidden}
+.dblock::before{content:"";position:absolute;left:0;top:0;bottom:0;width:6px;background:var(--c)}
+.dblock.done{opacity:.7}
+.dbh{display:flex;align-items:center;gap:8px;padding:2px 4px 8px 8px}
+.dbh .dbdot{width:10px;height:10px;border-radius:50%;background:var(--c);flex:none}
+.dbh b{font:750 17px var(--round);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dbh span{font-size:14px;color:var(--mut);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ditem{display:grid;grid-template-columns:1fr 40px;gap:6px;align-items:center;padding-left:6px}
+.ditem+.ditem{border-top:1px solid var(--sep)}
+.ditem .tbody{background:none;box-shadow:none;padding:9px 6px;min-height:48px}
+.ditem .t2{font:650 15.5px/1.3 var(--round)}
+.ditem .t3{font-size:14px;color:var(--mut);line-height:1.3}
+.ditem.done .t2,.ditem.done .t3{text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--mut) 60%,transparent)}
+.dbh{flex-wrap:wrap;row-gap:2px}
+.dbh b{white-space:normal;overflow:visible;flex:1 1 auto}
+.dbh span{flex-basis:100%;padding-left:18px}

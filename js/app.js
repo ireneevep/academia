@@ -6,7 +6,7 @@ import * as G from './garden.js';
 import * as Gr from './grades.js';
 import * as R from './rewards.js';
 
-const VERSION = '3.4.0';
+const VERSION = '3.5.0';
 let state = null;
 let today = S.todayISO();
 const ui = {
@@ -230,7 +230,6 @@ const subjOf = id => S.subjectOf(state, id) || { name: 'Asignatura', color: '#a0
 
 /* ------------------------------------------------------------------ HOY */
 function parseHM(s) { const m = /^(\d{1,2}):(\d{2})$/.exec(s || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : 540; }
-function nowMin() { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); }
 
 function weekStrip(sel) {
   const d0 = P.toDay(today) - P.weekday(P.toDay(today));
@@ -310,31 +309,39 @@ function countdownCard() {
   return h + '</div>';
 }
 
-/** Línea de tiempo al estilo de un planificador visual: hora, cápsula de color y tarea. */
-function dayTimeline(date, list, logs) {
+/** El día por asignaturas: cada bloque con su tiempo orientativo y lo que toca, sin horario ni minutos por tarea. */
+function dayTimeline(date, list, logs, { compact = false } = {}) {
   if (!list.length && !logs.length) return '';
-  const isToday = date === today;
-  let t0 = parseHM(state.settings.dayStart);
-  if (isToday) t0 = Math.max(t0, Math.ceil(nowMin() / 5) * 5);
-  const items = [];
-  for (const l of logs) items.push({ done: true, t: { ...l, id: l.id, minutes: l.status === 'skipped' ? l.plannedMinutes : l.minutes } });
-  let clock = t0;
-  for (const t of list) { items.push({ done: false, t, start: clock }); clock += t.minutes + 10; }
-  return `<div class="tline">${items.map(({ done, t, start }) => {
-    const hgt = Math.max(52, Math.min(124, 40 + t.minutes * 0.7));
-    return `<div class="titem${done ? ' done' : ''}" style="--c:${esc(t.color)}">
-      <span class="ttime">${done ? 'hecho' : hhmm(start)}${!done ? `<small>${hhmm(start + t.minutes)}</small>` : ''}</span>
-      <span class="tcap" style="height:${hgt}px">${icon(taskIconKey(t), 22)}</span>
-      <button class="tbody" data-act="${done ? 'logitem' : 'task'}" data-id="${esc(t.id)}">
-        <span class="t1">${fmtMin(t.minutes)} · ${esc([t.subject, t.topic].filter(Boolean).join(' · '))} ${taskTags(t, done)}</span>
-        <span class="t2">${esc(t.activity)}</span>
-        <span class="t3">${esc(t.objective || '')}</span>
-        ${!done ? (() => { const sg = suggestion(t); return `<span class="tech">💡 ${esc(sg.name)}</span>`; })() : ''}
-      </button>
-      ${done ? `<span class="tchk on" aria-hidden="true">${icon('check', 18)}</span>` : date <= today ? `<button class="tchk" data-act="t-done" data-id="${esc(t.id)}" aria-label="Marcar hecha">${icon('check', 18)}</button>` : '<span class="tchk ghost"></span>'}
+  const groups = new Map();
+  const add = (t, done) => {
+    const k = t.examId || t.subject || 'libre';
+    if (!groups.has(k)) groups.set(k, { subject: t.subject || 'Sesión libre', color: t.color || '#a09a8c', items: [], planned: 0, done: 0, nDone: 0 });
+    const g = groups.get(k);
+    g.items.push({ t, done });
+    if (done) { g.done += t.status === 'skipped' ? 0 : (t.minutes || 0); if (t.status !== 'skipped') g.nDone++; } else g.planned += t.minutes;
+  };
+  for (const t of list) add(t, false);
+  for (const l of logs) add({ ...l, minutes: l.minutes }, true);
+  const mb = state.settings.minBlock;
+  const r5 = m => Math.max(5, Math.round(m / 5) * 5);
+  const blocks = [...groups.values()].map(g => {
+    const total = g.planned + g.done, allDone = !g.planned;
+    const meta = allDone ? `hecho · ${fmtMin(g.done)}` : `≈ ${fmtMin(r5(total))}${g.nDone ? ` · ${g.nDone} de ${g.items.length} hecha${g.items.length > 1 ? 's' : ''}` : ''}`;
+    return `<div class="dblock${allDone ? ' done' : ''}" style="--c:${esc(g.color)}">
+      <div class="dbh"><i class="dbdot"></i><b>${esc(g.subject)}</b><span>${meta}</span></div>
+      ${g.items.map(({ t, done }) => `<div class="ditem${done ? ' done' : ''}">
+        <button class="tbody" data-act="${done ? 'logitem' : 'task'}" data-id="${esc(t.id)}">
+          <span class="t2">${esc(t.activity)}${t.topic ? ` <span class="mut">· ${esc(t.topic)}</span>` : ''} ${taskTags(t, done)}</span>
+          ${t.objective ? `<span class="t3">${esc(t.objective)}</span>` : ''}
+          ${!done && !compact ? (() => { const sg = suggestion(t); return `<span class="tech">💡 ${esc(sg.name)}</span>`; })() : ''}
+        </button>
+        ${done ? `<span class="tchk on" aria-hidden="true">${icon('check', 18)}</span>` : date <= today ? `<button class="tchk" data-act="t-done" data-id="${esc(t.id)}" aria-label="Marcar hecha">${icon('check', 18)}</button>` : '<span class="tchk ghost"></span>'}
+      </div>`).join('')}
     </div>`;
-  }).join('')}</div>${list.length ? `<p class="hint">Horas orientativas desde las ${esc(state.settings.dayStart)} con 10 min de pausa entre tareas (se cambia en Ajustes).</p>` : ''}`;
+  }).join('');
+  return `<div class="tline blocks">${blocks}</div>${list.length && !compact ? `<p class="hint">El tiempo es orientativo: sirve para que el plan cuadre, no para decirte a qué hora hacer cada cosa. Organiza el día como quieras. Ningún bloque baja de tu mínimo (${mb} min).</p>` : ''}`;
 }
+
 
 function banners() {
   let h = '';
@@ -1296,8 +1303,8 @@ function viewAjustes() {
   let h = `<h1 class="lt">Ajustes</h1><p class="lsub">Horario, temporizador, velocidades y copia de seguridad</p>`;
   h += `<h2 class="sh">Horario tipo <span>${num(w.reduce((s, x) => s + x, 0), 1)} h/semana</span></h2><div class="list">${DAYS.map((d, i) => `
     <div class="wk"><span>${cap1(d)}</span><div class="stepper"><button data-act="wh" data-i="${i}" data-d="-0.5" aria-label="menos">−</button><b>${num(w[i], 1)} h</b><button data-act="wh" data-i="${i}" data-d="0.5" aria-label="más">+</button></div></div>`).join('')}
-    <div class="wk"><span>Empiezo a estudiar a las</span><input class="inp" style="width:120px" type="time" data-setv="dayStart" value="${esc(st.dayStart)}"></div></div>
-    <p class="hint">Es global y compartido por todos los exámenes. La hora solo sirve para mostrar la línea de tiempo de Hoy.</p>`;
+</div>
+    <p class="hint">Es global y compartido por todos los exámenes. Son las horas que la app reparte; dentro del día, tú decides el orden y el momento.</p>`;
   h += `<h2 class="sh">Días especiales <button data-act="add-override">+ Añadir</button></h2>`;
   h += ov.length ? `<div class="list">${ov.map(([d, o]) => `<button class="row" data-act="day" data-date="${d}"><span class="rl">${cap1(dlong(d))}<small>${o.free ? 'Día libre' : `${num(o.hours, 1)} h`}${o.note ? ' · ' + esc(o.note) : ''}</small></span><span class="chev">${chev(1)}</span></button>`).join('')}</div>` : `<p class="hint">Festivos, viajes o días libres. También puedes marcarlos desde la agenda.</p>`;
   h += `<h2 class="sh">Pomodoro</h2><div class="list">
@@ -1327,7 +1334,7 @@ function viewAjustes() {
     ${stepRow('Bloque mínimo', 'minBlock', 15, `${st.minBlock} min`)}
     ${stepRow('Máx. de una asignatura al día', 'maxShare', 0.1, `${Math.round(st.maxShare * 100)} %`)}
     ${stepRow('Margen de seguridad', 'margin', 0.05, `${Math.round((st.margin ?? 0.1) * 100)} %`)}
-  </div><p class="hint">El tope por asignatura no se aplica en su ventana de repaso final ni si es la única con trabajo. El margen es tiempo extra sobre lo calculado para imprevistos (días malos, temas que cuestan más); 10 % por defecto.</p>`;
+  </div><p class="hint">Ningún bloque de una asignatura en un día baja del bloque mínimo: si queda una miga (lo último de un tema), se junta con otro día de esa asignatura o se alarga para repasar. El tope por asignatura no se aplica en su ventana de repaso final ni si es la única con trabajo. El margen es tiempo extra sobre lo calculado para imprevistos (días malos, temas que cuestan más); 10 % por defecto.</p>`;
   h += `<h2 class="sh">Copia de seguridad</h2><div class="list">
     <button class="row" data-act="export"><span class="rl">Guardar copia en Archivos<small>Un archivo JSON con todos tus datos</small></span><span class="chev">${chev(1)}</span></button>
     <label class="row" style="cursor:pointer"><span class="rl">Restaurar copia<small>Sustituye los datos de este dispositivo</small></span><input type="file" accept="application/json,.json" data-act="import" hidden><span class="chev">${chev(1)}</span></label>
@@ -1596,10 +1603,10 @@ function daySheet(date) {
   const studied = logs.filter(l => l.status !== 'skipped').reduce((s, l) => s + (l.minutes || 0), 0);
   openSheet(`<h2>${cap1(dlong(date))}</h2>
     <p class="sub">${ov?.free ? 'Día libre' : `${num(hours, 1)} h disponibles${ov ? ' (excepción)' : ''}`}${ov?.note ? ' · ' + esc(ov.note) : ''}${exams.length ? ` · examen de ${exams.map(e => esc(subjOf(e.subjectId).name)).join(', ')}` : ''}${studied ? ` · estudiado ${fmtMin(studied)}` : ''}</p>
-    <div class="tasks" style="margin-top:12px">${list.map(t => taskRow(t)).join('')}${logs.map(l => taskRow({ ...l }, { done: true })).join('')}</div>
+    <div style="margin-top:12px">${dayTimeline(date, list, logs, { compact: true })}</div>
     ${!list.length && !logs.length ? `<p class="mut" style="margin-top:12px">${ov?.free ? 'Sin tareas: es día libre.' : past ? 'Sin registro.' : 'Sin tareas planificadas.'}</p>` : ''}
     ${past ? '' : `<div class="actions">
-      <button class="btn sec wide" data-act="hoy-open" data-date="${date}">Ver en la línea del día</button>
+      <button class="btn sec wide" data-act="hoy-open" data-date="${date}">Abrir este día en Hoy</button>
       <button class="btn ${ov?.free ? '' : 'sec'} wide" data-act="freeday" data-date="${date}">${ov?.free ? 'Quitar día libre' : '✕ Marcar día libre'}</button>
       <button class="btn sec wide" data-act="day-hours" data-date="${date}">Cambiar horas de este día</button>
       ${ov && !ov.free ? `<button class="btn ghost wide" data-act="day-clear" data-date="${date}">Volver al horario tipo</button>` : ''}

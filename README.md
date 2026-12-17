@@ -6,6 +6,14 @@ Es una web estática (PWA): no necesita servidor ni base de datos. Se instala en
 
 Esta es la **v3 «local primero»**: fases 1–6 del PRD (datos, motor, agenda, progreso y repasos), más fases automáticas, medición de tu ritmo por asignatura, check-in diario con técnicas de estudio adaptadas, prompts para Claude, jardín, estadísticas, pomodoro, calendarios de horas y curva del olvido. La sincronización con Supabase queda para después. La app no llama a ninguna IA: prepara los prompts para que los pegues tú en Claude con tus apuntes.
 
+## Novedades de la v3.5
+
+| Cambio | Qué hace |
+|---|---|
+| **Ningún bloque por debajo del mínimo** | El trabajo de una asignatura en un día suma siempre al menos el bloque mínimo de Ajustes. Las «migas» (lo último de un tema, un repaso corto) se juntan con otro día de esa asignatura, se cambian por tiempo de otra asignatura que esté en los dos días, o se alargan para repasar. Comprobado en 3000 planes aleatorios con mínimo de 30 min, y en 600 con 15 y 45 min. |
+| **Último recurso** | Si todos los días posibles están llenos (casi siempre en planes que ya no caben), la miga se junta con su asignatura aunque ese día se pase de tus horas en menos de un bloque mínimo; el día queda marcado como sobrecargado. Pasa en menos del 1 % de los planes. |
+| **El día sin horario** | «Hoy» ya no pone horas ni minutos por tarea: muestra un bloque por asignatura con su tiempo orientativo y lo que toca. Tú decides el orden y el momento. Se quita el ajuste «Empiezo a estudiar a las». |
+
 ## Novedades de la v3.4
 
 | Cambio | Qué hace |
@@ -72,7 +80,7 @@ Esta es la **v3 «local primero»**: fases 1–6 del PRD (datos, motor, agenda, 
 | **Valoración al terminar** | Dificultad que notaste (fácil/media/difícil), entendimiento (1–5) y esfuerzo (1–5). La **velocidad aprendida se separa por la dificultad que notaste**: un tema fácil que hiciste rápido solo abarata los temas fáciles, no los demás. Opcionalmente cambia la dificultad del tema y se recalcula solo lo que le queda. El entendimiento cuenta como media autoevaluación en el dominio y adelanta o retrasa el primer repaso. |
 | **Calendario de horas** | Progreso → Horas de estudio: mes, año y «siempre», coloreados según las horas reales de cada día (umbrales 3 / 5 / 8 h, editables). Totales, días, media y racha. |
 | **Curva del olvido** | Progreso → Curva del olvido: retención estimada por tema y por asignatura (media ponderada por extensión), gráfico de los últimos 30 días con proyección, y lista «Para repasar ya». Los temas más olvidados ganan prioridad en la agenda. |
-| **Diseño** | Crema, blanco y amarillo suave, burbujas flotantes y una línea de tiempo del día con cápsulas de color y horas orientativas. Modo oscuro cálido. |
+| **Diseño** | Crema, blanco y amarillo suave, burbujas flotantes y el día en bloques por asignatura (desde la v3.5, sin horario). Modo oscuro cálido. |
 
 ### Sobre la curva del olvido (léelo con espíritu crítico)
 
@@ -92,7 +100,7 @@ Usa la forma de potencia del algoritmo FSRS v4, R(t) = 1 / (1 + t / 9S), donde S
 | **Motor de horas** | Horas por fase (comprensión, esquemas, memorización, ejercicios prácticos y repasos espaciados de teoría y de ejercicios), más el repaso final y un margen de seguridad. Las fórmulas son las del PRD: el ejemplo de 150 páginas da 101,25 h de trabajo; con el margen del 10 %, 111,4 h (127 h con nota 9). |
 | **Viabilidad** | Prueba de carga por plazos (primero el plazo más cercano) más una simulación día a día. Clasifica el plan en **Viable**, **Exigente** o **Inviable**, con números. Nunca recorta trabajo en silencio. |
 | **Alternativas** | Añadir horas (búsqueda binaria), añadir días, menos días de repaso final, bajar la nota o reducir la profundidad en los temas de importancia baja. Cada una se calcula volviendo a ejecutar el motor y solo se aplica si la eliges. |
-| **Agenda** | Hoy (línea de tiempo y tira de días), Agenda (semana y mes), Progreso y Asignatura. Cada tarea explica por qué va ese día y de dónde salen sus minutos. |
+| **Agenda** | Hoy (bloques por asignatura y tira de días), Agenda (semana y mes), Progreso y Asignatura. Cada tarea explica por qué va ese día y de dónde salen sus minutos. |
 | **Tareas** | Empezar con temporizador, completar, completar en parte, saltar, mover de día, fijar y cambiar la duración. |
 | **Reajuste** | Lo que no se hace vuelve a la bolsa de trabajo y se reparte entre los días que quedan, sin amontonarse en el día siguiente. |
 | **Día libre** | Desde Hoy o desde el calendario del mes. Muestra su efecto («+14 min/día hasta el 12 de enero»), avisa si cae en la víspera de un examen o en su ventana final, y se puede deshacer. |
