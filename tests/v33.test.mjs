@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { computeGrades, emptyGrades, r2 } from '../js/grades.js';
 import * as R from '../js/rewards.js';
 import { migrate } from '../js/store.js';
-import { addDays } from '../js/planner.js';
+import { addDays } from '../js/srs.js';
 
 const G = (items, comps = [{ id: 'a', name: 'Continua', weight: 20 }, { id: 'b', name: 'Prácticas', weight: 20 }, { id: 'c', name: 'Examen', weight: 60, min: 4 }], target = 7) => ({ target, components: comps, items });
 
