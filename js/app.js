@@ -1,14 +1,17 @@
 /* Academia — interfaz. El motor (planner.js) decide; aquí solo se muestra y se registra. */
 import * as P from './planner.js';
 import * as S from './store.js';
+import * as C from './coach.js';
+import * as G from './garden.js';
 
-const VERSION = '2.0.0';
+const VERSION = '3.0.0';
 let state = null;
 let today = S.todayISO();
 const ui = {
   view: 'hoy', stack: [], weekOffset: 0, monthOffset: 0, agenda: 'semana', hoyDate: null,
   heat: 'mes', heatOffset: 0, editor: null, onb: 0, examId: null, missed: null, alts: null,
-  taskIndex: new Map(), proposalHours: new Map(), free: null, rate: null
+  taskIndex: new Map(), proposalHours: new Map(), free: null, rate: null,
+  prog: 'horas', stats: 'mes', statsOffset: 0, calib: null, checkin: null
 };
 
 const $ = s => document.querySelector(s);
@@ -237,12 +240,12 @@ function viewHoy() {
   const planned = list.reduce((s, t) => s + t.minutes, 0) + logs.reduce((s, l) => s + (l.plannedMinutes || 0), 0);
   const doneMin = logs.filter(l => l.status !== 'skipped').reduce((s, l) => s + (l.minutes || 0), 0);
   const [, m, d] = parts(sel);
-  let h = `<div class="hero-date"><h1 class="lt">${cap1(DAYS[P.weekday(P.toDay(sel))])} <span>${d}</span></h1><p class="lsub">${cap1(MONTHS[m - 1])}${isToday ? ' · hoy' : sel < today ? ' · ya pasó' : ''}</p></div>`;
+  let h = `<div class="hero-date"><h1 class="lt">${cap1(DAYS[P.weekday(P.toDay(sel))])} <span>${d}</span></h1><p class="lsub">${cap1(MONTHS[m - 1])}${isToday ? ' · hoy' : sel < today ? ' · ya pasó' : ''}</p>${isToday && S.activeExams(state).length ? `<p class="phrase">${esc(C.dailyPhrase(today))}</p>` : ''}</div>`;
   h += weekStrip(sel);
   if (!S.activeExams(state).length) {
     return h + `<div class="card empty"><b>Empieza por un examen</b>Añade la fecha, los temas y sus páginas. Academia calcula las horas, te dice si el plan cabe y organiza cada día.<br><button class="btn" data-act="new-exam">Crear examen</button></div>` + archivedHint();
   }
-  if (isToday) { h += statusCard(plan); h += banners(); }
+  if (isToday) { h += checkinCard(); h += statusCard(plan); h += banners(); h += deepCard(); }
   const pct = planned ? Math.min(100, Math.round(doneMin / planned * 100)) : 0;
   h += `<div class="bubbles-row">
     <div class="bub"><small>Planificado</small><b>${fmtMin(planned)}</b></div>
@@ -251,6 +254,7 @@ function viewHoy() {
   </div>`;
   if (free) h += `<div class="banner warn"><p><b>Día libre.</b> ${esc(state.availability.overrides[sel].note || 'No hay tareas; lo pendiente se ha repartido en los demás días.')}</p><button class="btn small sec" data-act="freeday" data-date="${sel}">Quitar</button></div>`;
   h += dayTimeline(sel, list, logs);
+  if (isToday) h += challengeCard(list);
   if (!list.length && !free) {
     const next = (plan?.tasks || []).find(t => t.date > sel);
     h += `<div class="card empty" style="margin-top:14px"><b>${logs.length ? '¡Hecho por hoy!' : 'Nada planificado'}</b>${next ? `Lo siguiente: ${esc(next.subject)} el ${dlong(next.date)}.` : 'No queda trabajo planificado.'}</div>`;
@@ -278,6 +282,7 @@ function dayTimeline(date, list, logs) {
         <span class="t1">${fmtMin(t.minutes)} · ${esc([t.subject, t.topic].filter(Boolean).join(' · '))} ${taskTags(t, done)}</span>
         <span class="t2">${esc(t.activity)}</span>
         <span class="t3">${esc(t.objective || '')}</span>
+        ${!done ? (() => { const sg = suggestion(t); return `<span class="tech">💡 ${esc(sg.name)}</span>`; })() : ''}
       </button>
       ${done ? `<span class="tchk on" aria-hidden="true">${icon('check', 18)}</span>` : date <= today ? `<button class="tchk" data-act="t-done" data-id="${esc(t.id)}" aria-label="Marcar hecha">${icon('check', 18)}</button>` : '<span class="tchk ghost"></span>'}
     </div>`;
@@ -295,6 +300,7 @@ function banners() {
   for (const e of S.activeExams(state).filter(e => e.date < today)) {
     h += `<div class="banner"><p>¿Cómo fue <b>${esc(subjOf(e.subjectId).name)}</b>? Archívalo para repartir su tiempo entre los demás.</p><button class="btn small" data-act="open-exam" data-id="${e.id}">Contar</button></div>`;
   }
+  h += calibBanner();
   const props = S.speedProposals(state, today);
   if (props.length && !state.settings.autoSpeed) {
     const p = props[0];
@@ -327,6 +333,183 @@ function proposalDelta(p) {
 function archivedHint() {
   const arch = state.exams.filter(e => e.status === 'archived');
   return arch.length ? `<p class="hint">Tienes ${arch.length} examen${arch.length > 1 ? 'es' : ''} archivado${arch.length > 1 ? 's' : ''} en Exámenes.</p>` : '';
+}
+
+/* ------------------------------------------------- entrenadora (coach) */
+const todayMood = () => C.moodOf(state.checkins[today]);
+
+/** Contexto de un tema para elegir técnica: entendimiento, retención y dificultad. */
+function topicCtx(topicId) {
+  const t = topicId ? S.topicOf(state, topicId) : null;
+  if (!t) return {};
+  const e = S.examOf(state, t.examId);
+  const u = S.topicUnderstanding(state, t.id);
+  let R = null;
+  try { const inp = S.engineInput(state, today); R = P.topicRetention(t, e, inp.events, inp.assessments, P.toDay(today))?.R ?? null; } catch (err) {}
+  return { understanding: u?.avg ?? null, R, diff: t.difficulty || e?.difficulty || 'media', examType: e?.type, topic: t, exam: e };
+}
+const sugCache = new Map();
+function suggestion(t) {
+  const key = [t.id, t.kind, t.phase, todayMood(), state.log.length].join('|');
+  if (!sugCache.has(key)) { const c = topicCtx(t.topicId); sugCache.set(key, C.suggestFor(t, { ...c, mood: todayMood() })); }
+  return sugCache.get(key);
+}
+
+function checkinCard() {
+  const c = state.checkins[today];
+  const draft = ui.checkin || {};
+  if (!c || ui.checkin) {
+    const seg = (k, labels) => `<div class="seg rate" role="group">${[1, 2, 3, 4, 5].map(v => `<button type="button" data-act="ci" data-k="${k}" data-v="${v}" aria-pressed="${Number(draft[k]) === v}">${v}<small>${labels[v]}</small></button>`).join('')}</div>`;
+    return `<div class="card checkin"><b class="ct">¿Cómo estás hoy?</b><p class="mut" style="font-size:14px;margin:2px 0 6px">La app adapta las técnicas y la carga del día a cómo te sientes.</p>
+      <div class="field" style="margin-top:6px"><span>Ganas</span>${seg('energy', C.ENERGY)}</div>
+      <div class="field"><span>Concentración</span>${seg('focus', C.FOCUS)}</div>
+      ${c ? '<div class="row-gap" style="margin-top:10px"><button class="btn small sec" data-act="ci-cancel">Cancelar</button></div>' : ''}</div>`;
+  }
+  const mood = C.moodOf(c);
+  const list = tasksOn(today);
+  const hardest = list.slice().sort((a, b) => (b.priority || 0) - (a.priority || 0))[0];
+  const firstTopic = list.find(t => t.topicId);
+  const adv = C.dayAdvice(mood, { topic: firstTopic ? S.topicOf(state, firstTopic.topicId) : null, hard: hardest ? [hardest.subject, hardest.topic].filter(Boolean).join(' · ') : '' });
+  const ov = state.availability.overrides[today];
+  const label = { bajo: 'Día flojo', normal: 'Día normal', alto: 'Día con energía' }[mood];
+  let h = `<div class="card mood mood-${mood}"><b class="ct">${label}</b><button class="lnk small" data-act="ci-edit">Ganas ${c.energy}/5 · concentración ${c.focus}/5 · cambiar</button>`;
+  if (adv) h += `<p style="font-size:15px;margin-top:6px"><b>${esc(adv.title)}.</b> ${esc(adv.text)}</p>`;
+  else h += `<p class="mut" style="font-size:15px;margin-top:6px">Sigue el plan tal cual. Cada tarea lleva su técnica sugerida 💡.</p>`;
+  if (mood === 'bajo') {
+    h += `<div class="row-gap wrap" style="margin-top:10px">${ov?.lighten ? `<button class="btn small sec" data-act="lighten-undo">Quitar «día suave» (${num(ov.hours, 1)} h)</button>` : list.length ? `<button class="btn small" data-act="lighten">Aligerar hoy (−40 %)</button>` : ''}
+      ${firstTopic ? `<button class="btn small sec" data-act="copy-prompt" data-p="test15" data-topic="${esc(firstTopic.topicId)}">Copiar test de 15 para Claude</button>` : ''}</div>`;
+  }
+  return h + '</div>';
+}
+
+function deepCard() {
+  const rows = [];
+  for (const e of S.activeExams(state).filter(e => e.date > today)) for (const t of S.topicsOf(state, e.id)) {
+    const u = S.topicUnderstanding(state, t.id);
+    if (u) rows.push({ topic: t, exam: e, understanding: u, daysToExam: daysBetween(today, e.date) });
+  }
+  const c = C.deepDayCandidate(rows);
+  if (!c || state.dismissed.includes(`deep|${c.topic.id}|${today}`)) return '';
+  const s = subjOf(c.exam.subjectId);
+  return `<div class="card deep" style="--c:${esc(s.color)}"><b class="ct">🔬 Día de comprensión profunda</b>
+    <p style="font-size:15px;margin-top:4px">«${esc(c.topic.name)}» (${esc(s.name)}) lo valoraste con ${num(c.understanding.avg, 1)}/5 de entendimiento. Antes de seguir avanzando, dedica hoy un bloque <b>solo a entenderlo a fondo</b>: explícalo con tus palabras, busca el porqué de cada paso y pide a Claude una analogía. Memorizar algo que no entiendes se olvida antes.</p>
+    <p class="mut" style="font-size:13px;margin-top:4px">${esc(C.TECHNIQUES.feynman.name)} · ${C.EV_LABEL[C.TECHNIQUES.feynman.ev].toLowerCase()} (${esc(C.TECHNIQUES.feynman.src)})</p>
+    <div class="row-gap wrap" style="margin-top:10px"><button class="btn small" data-act="deep-go" data-topic="${c.topic.id}">${icon('play', 16)} 45 min de comprensión</button><button class="btn small sec" data-act="copy-prompt" data-p="deep" data-topic="${c.topic.id}">Copiar prompt para Claude</button><button class="btn small ghost" data-act="dismiss" data-k="deep|${c.topic.id}|${today}">Hoy no</button></div></div>`;
+}
+
+function challengeCard(list) {
+  if (!S.activeExams(state).length) return '';
+  const inp = S.engineInput(state, today);
+  let due = null;
+  for (const e of S.activeExams(state)) for (const t of S.topicsOf(state, e.id)) {
+    const r = P.topicRetention(t, e, inp.events, inp.assessments, P.toDay(today));
+    if (r && r.R < P.RETENTION.reviewAt && (!due || r.R < due.R)) due = { R: r.R, name: t.name };
+  }
+  // el reto se fija la primera vez que se muestra: no cambia durante el día
+  let ch = state.challenges[today];
+  if (!ch || typeof ch !== 'object') {
+    ch = state.challenges[today] = { text: C.dailyChallenge(today, { tasks: list, examTypes: new Set(S.activeExams(state).map(e => e.type)), dueTopic: due?.name, mood: todayMood() }), done: ch === true };
+    S.save(state);
+  }
+  const text = ch.text, done = !!ch.done;
+  return `<div class="card challenge${done ? ' done' : ''}"><div class="smh"><b>⭐ Reto del día</b>${done ? '<span class="rchip good">¡Hecho!</span>' : ''}</div><p style="font-size:15px;margin-top:4px">${esc(text)}</p>
+    ${done ? '' : '<div class="row-gap" style="margin-top:10px"><button class="btn small" data-act="challenge-done">Lo he hecho</button></div>'}</div>`;
+}
+
+/** Bloque «Cómo hacerlo» de la hoja de una tarea. */
+function coachBlock(t) {
+  const sg = suggestion(t);
+  const mood = todayMood();
+  return `<div class="coach"><small>Cómo hacerlo${mood ? ` · hoy: ${{ bajo: 'día flojo', normal: 'día normal', alto: 'con energía' }[mood]}` : ''}</small>
+    <div class="smh"><b>💡 ${esc(sg.name)}</b><span class="evb ev-${sg.ev}">${C.EV_LABEL[sg.ev]}</span></div>
+    <p>${esc(sg.text)}</p>
+    <details><summary>Por qué funciona</summary><p>${esc(sg.how)}</p><p class="mut" style="font-size:12px">Fuente: ${esc(sg.src)}. Las reglas que eligen la técnica según el día son criterio de la app.</p></details>
+    ${sg.prompt && t.topicId ? `<button class="btn small sec" data-act="copy-prompt" data-p="${sg.prompt}" data-topic="${esc(t.topicId)}">Copiar prompt: ${esc(C.PROMPT_LABEL[sg.prompt])}</button>` : ''}
+  </div>`;
+}
+
+async function copyText(text, msg) {
+  try { await navigator.clipboard.writeText(text); toast(msg || 'Copiado. Pégalo en Claude junto a tus apuntes'); }
+  catch (e) {
+    openSheet(`<h2>Copia este texto</h2><p class="sub">Mantén pulsado → Seleccionar todo → Copiar.</p><textarea class="inp" style="min-height:260px" readonly>${esc(text)}</textarea><div class="actions"><button class="btn wide" data-act="close">Listo</button></div>`);
+  }
+}
+function promptFor(kind, topicId) {
+  const t = S.topicOf(state, topicId); const e = t ? S.examOf(state, t.examId) : null;
+  return C.PROMPTS[kind]({ topic: t?.name || 'el tema', subject: e ? subjOf(e.subjectId).name : '' });
+}
+
+/* -------------------------------------------- calcular cuánto tardo */
+function calibBanner() {
+  const subs = [...new Set(S.activeExams(state).filter(e => e.date > today).map(e => e.subjectId))];
+  const s = subs.find(id => !S.speedKnowledge(state, id).known && !state.dismissed.includes('calib|' + id));
+  if (!s) return '';
+  return `<div class="banner"><p>¿No sabes cuánto tardas en <b>${esc(subjOf(s).name)}</b>? Ahora usa un ritmo estándar. Mídelo en 30 min de estudio normal y la agenda se ajusta a ti.</p><div class="row-gap"><button class="btn small" data-act="calib" data-id="${s}">Calcular</button><button class="btn small sec" data-act="dismiss" data-k="calib|${s}">Usar estándar</button></div></div>`;
+}
+
+function calibStartSheet(subjectId) {
+  const exams = S.activeExams(state).filter(e => e.subjectId === subjectId && e.date > today).sort((a, b) => a.date.localeCompare(b.date));
+  const c = ui.calib && ui.calib.subjectId === subjectId ? ui.calib : (ui.calib = { subjectId, examId: exams[0]?.id || '', topicId: '', phase: '1' });
+  ui.sheet = { kind: 'calib-start' };
+  const e = S.examOf(state, c.examId);
+  const topics = e ? S.topicsOf(state, e.id) : [];
+  const t = S.topicOf(state, c.topicId);
+  const phases = t ? P.topicPhases(t, e).seq : [1, 2, 3, 5];
+  openSheet(`<h2>Calcular cuánto tardo</h2><p class="sub">${esc(subjOf(subjectId).name)}</p>
+    <ol class="steps-list">
+      <li>Pongo un <b>cronómetro</b>. Estudia <b>al menos 30 min</b> con normalidad: ni más deprisa ni más despacio que siempre.</li>
+      <li>Al pararlo te pregunto <b>cuántas páginas o ejercicios</b> avanzaste, de qué parte y qué tal te resultó.</li>
+      <li>Con eso calculo tu ritmo en esta asignatura y <b>estimo el resto de fases</b> (esquemas, memorizar, repasos) con la misma proporción respecto al estándar.</li>
+    </ol>
+    <p class="hint" style="margin:8px 0">Se mide por tiempo y no por un número fijo de páginas porque un bloque fijo es comparable entre asignaturas, incluye el arranque y las pausas cortas que también tendrás en la agenda, y no te empuja a correr para «acabar las 5 páginas». Cuantas más mediciones hagas, más fiable: se promedian.</p>
+    ${exams.length > 1 ? `<label class="field"><span>Examen</span><select class="inp" data-calib="examId">${exams.map(x => `<option value="${x.id}"${x.id === c.examId ? ' selected' : ''}>${dmed(x.date)}</option>`).join('')}</select></label>` : ''}
+    ${e ? `<label class="field"><span>Tema que vas a estudiar (opcional: si lo eliges, también cuenta como avance)</span><select class="inp" data-calib="topicId"><option value="">Otro / no lo sé</option>${topics.map(x => `<option value="${x.id}"${x.id === c.topicId ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}
+    <label class="field"><span>Qué vas a hacer</span><select class="inp" data-calib="phase">${phases.map(f => `<option value="${f}"${String(f) === String(c.phase) ? ' selected' : ''}>${f === 1 ? 'Leer y entender (comprensión)' : P.PHASE_NAMES[f]}</option>`).join('')}</select></label>
+    <div class="actions"><button class="btn sec" data-act="close">Cancelar</button><button class="btn" data-act="calib-go">${icon('play', 18)} Empezar a medir</button></div>`);
+}
+
+function calibFinishSheet(minutes) {
+  const tm = state.timer; const f = tm?.free || {};
+  const t = S.topicOf(state, f.topicId);
+  const e = S.examOf(state, f.examId);
+  const ph = Number(f.phase) || 1;
+  const unit = ph >= 5 ? 'exercises' : t?.unit || 'pages';
+  if (ui.sheet?.kind !== 'calib-finish') ui.rate = { perceived: t?.difficulty || e?.difficulty || 'media' };
+  const prev = { min: $('#fMin')?.value, units: $('#fUnits')?.value };
+  ui.sheet = { kind: 'calib-finish', minutes };
+  const r = ui.rate || {};
+  const seg = (k, opts) => `<div class="seg rate" role="group">${opts.map(([v, l]) => `<button type="button" data-act="rate" data-k="${k}" data-v="${v}" aria-pressed="${String(r[k]) === String(v)}">${l}</button>`).join('')}</div>`;
+  openSheet(`<h2>¿Cuánto avanzaste?</h2><p class="sub">${esc(subjOf(f.calib?.subjectId).name)} · ${ph === 1 ? 'leer y entender' : P.PHASE_NAMES[ph].toLowerCase()}${t ? ' · ' + esc(t.name) : ''}</p>
+    ${minutes < 20 ? `<div class="banner warn" style="margin-top:10px"><p>Han sido ${minutes} min. Con menos de 20 la medida es poco fiable (pesa mucho el arranque). Puedes volver y seguir un rato.</p></div>` : ''}
+    <label class="field"><span>Minutos estudiando</span><input class="inp" id="fMin" type="number" inputmode="numeric" min="10" step="1" value="${prev.min ?? minutes}"></label>
+    <label class="field"><span>${unit === 'exercises' ? 'Ejercicios hechos' : 'Páginas avanzadas'}</span><input class="inp" id="fUnits" type="number" inputmode="decimal" min="0" step="0.5" value="${prev.units ?? ''}" placeholder="Ej.: 4"></label>
+    <div class="field"><span>¿Qué tal te resultó esa parte?</span>${seg('perceived', [['facil', 'Fácil'], ['media', 'Media'], ['dificil', 'Difícil']])}</div>
+    <p class="hint" style="margin:6px 4px 0">La dificultad importa: si era una parte difícil, tu ritmo en las fáciles se estima más rápido, y al revés.</p>
+    <div class="actions"><button class="btn sec" data-act="timer-back">Seguir midiendo</button><button class="btn" data-act="calib-save">Calcular</button><button class="btn ghost wide" data-act="timer-cancel">Descartar</button></div>`);
+}
+
+function examHoursFor(subjectId, inp) {
+  return inp.exams.filter(e => e.subjectId === subjectId && e.status !== 'archived' && e.date > today).reduce((t, e) => t + P.estimateExam(inp, e).total, 0);
+}
+
+function calibResultSheet(res, before, after) {
+  ui.sheet = { kind: 'calib-result' };
+  const u = res.unit === 'exercises' ? 'ejerc./h' : 'pág/h';
+  const ref = res.speed / res.ratio;
+  const rows = (res.unit === 'pages' ? [1, 2, 3, 4] : [5, 6, 1, 2, 3, 4]).map(f => {
+    const cells = P.DIFFS.map(d => { const x = state.speeds.find(z => z.subjectId === res.subjectId && z.unit === res.unit && Number(z.phase) === f && z.difficulty === d); return `<td class="n${x?.source === 'calibrated' ? ' calc' : ''}">${x ? num(x.value, 1) : '–'}</td>`; }).join('');
+    return `<tr><td>${P.PHASE_NAMES[f]}</td>${cells}</tr>`;
+  }).join('');
+  const faster = res.ratioAll >= 1;
+  openSheet(`<h2>Tu ritmo en ${esc(subjOf(res.subjectId).name)}</h2>
+    <div class="bubbles-row" style="margin-top:12px"><div class="bub"><small>Medido</small><b>${num(res.speed, 1)} ${u}</b></div><div class="bub"><small>Estándar</small><b>${num(ref, 1)} ${u}</b></div></div>
+    <p style="font-size:15px;margin-top:12px">Vas un <b>${Math.round(Math.abs(res.ratioAll - 1) * 100)} % más ${faster ? 'rápido' : 'despacio'}</b> que el estándar${state.calibrations.filter(c => c.subjectId === res.subjectId && c.unit === res.unit).length > 1 ? ' (media de tus mediciones)' : ''}. Lo aplico al resto de fases de esta asignatura:</p>
+    <div class="card" style="padding:10px 12px;margin-top:10px"><table class="tbl"><thead><tr><th>${res.unit === 'exercises' ? 'Ejercicios/hora' : 'Páginas/hora'}</th>${P.DIFFS.map(d => `<th class="n">${P.DIFF_LABEL[d]}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>
+    <p class="hint" style="margin:8px 0 0">En negrita, lo medido; el resto es una estimación proporcional (acotada entre ⅓ y 3 veces el estándar). No toca lo que hayas puesto a mano.</p></div>
+    ${state.calibrations.filter(c => c.subjectId === res.subjectId && c.unit === res.unit).length === 1 ? '<p class="hint">Una sola medición puede variar bastante (el día, la parte del temario…). Repítela otro día con otra parte: se promedian y la estimación gana fiabilidad.</p>' : ''}
+    <dl class="kv" style="margin-top:12px"><dt>Horas pendientes antes</dt><dd>${fmtH(before, 1)}</dd><dt>Ahora</dt><dd><b>${fmtH(after, 1)}</b> (${after <= before ? '−' : '+'}${fmtH(Math.abs(after - before), 1)})</dd></dl>
+    ${res.unit === 'pages' && state.topics.some(t => Number(t.exercises) > 0 && S.examOf(state, t.examId)?.subjectId === res.subjectId) ? '<p class="hint">Los ejercicios se miden aparte: cuando hagas ejercicios de esta asignatura, puedes repetir la medición eligiendo «Ejercicios prácticos».</p>' : ''}
+    <div class="actions"><button class="btn sec" data-act="calib-undo" data-id="${res.id}">Deshacer</button><button class="btn" data-act="close">Perfecto</button></div>`);
 }
 
 /* -------------------------------------------------------------- AGENDA */
@@ -487,11 +670,21 @@ function heatLife(mins) {
   return h;
 }
 
+const PROG_TABS = [['horas', 'Horas'], ['memoria', 'Memoria'], ['stats', 'Estadísticas'], ['jardin', 'Jardín']];
 function viewProgreso() {
   setTop('Progreso');
+  let h = `<h1 class="lt">Progreso</h1><p class="lsub">Tus horas, lo que recuerdas, tus números y tus plantas</p>
+    <div class="seg big ptabs" role="group">${PROG_TABS.map(([k, l]) => `<button data-act="prog" data-v="${k}" aria-pressed="${ui.prog === k}">${l}</button>`).join('')}</div>`;
+  if (ui.prog === 'memoria') return h + memorySection();
+  if (ui.prog === 'stats') return h + statsSection();
+  if (ui.prog === 'jardin') return h + gardenSection();
+  return h + hoursSection();
+}
+
+function hoursSection() {
   const mins = S.minutesByDay(state);
   const [y0, m0] = parts(today);
-  let h = `<h1 class="lt">Progreso</h1><p class="lsub">Tus horas reales y lo que recuerdas de cada tema</p>`;
+  let h = '';
   // ---- horas de estudio
   const seg = `<div class="seg" role="group">${[['mes', 'Mes'], ['año', 'Año'], ['siempre', 'Siempre']].map(([k, l]) => `<button data-act="heat" data-v="${k}" aria-pressed="${ui.heat === k}">${l}</button>`).join('')}</div>`;
   let title = '', body = '', from = '0000', to = '9999';
@@ -513,9 +706,117 @@ function viewProgreso() {
     <div class="stats"><span><b>${fmtH(st.total, st.total >= 600 ? 0 : 1)}</b>en total</span><span><b>${st.days}</b>días</span><span><b>${fmtH(st.avg, 1)}</b>media/día</span><span><b>${streak(mins)}</b>racha</span></div>
     ${body}${heatLegend()}<p class="tipline" aria-live="polite"></p></div>
     <p class="hint">Cuenta el tiempo registrado (tareas hechas y sesiones libres). La intensidad sube a partir de ${state.settings.heat.map(x => num(x, 1) + ' h').join(', ')}; los umbrales se cambian en Ajustes.</p>`;
-  // ---- curva del olvido
-  h += memorySection();
   return h;
+}
+
+/* ------------------------------------------------------- estadísticas */
+const ACT_NAMES = { p1: 'Comprensión', p2: 'Esquemas', p3: 'Memorizar', p5: 'Ejercicios', rev: 'Repasos', directed: 'Repaso dirigido', sim: 'Simulacros', errors: 'Errores', free: 'Sesión libre' };
+function statsRange() {
+  const T = P.toDay(today), o = ui.statsOffset;
+  const [y0, m0] = parts(today);
+  if (ui.stats === 'semana') {
+    const a = T - P.weekday(T) + o * 7;
+    return { from: P.fromDay(a), to: P.fromDay(a + 6), title: o === 0 ? 'Esta semana' : `${dshort(P.fromDay(a))} – ${dshort(P.fromDay(a + 6))}`, prev: { from: P.fromDay(a - 7), to: P.fromDay(a - 1) }, word: 'la semana anterior' };
+  }
+  if (ui.stats === 'mes') {
+    const mi = m0 - 1 + o, y = y0 + Math.floor(mi / 12), m = ((mi % 12) + 12) % 12;
+    const from = `${y}-${String(m + 1).padStart(2, '0')}-01`;
+    const to = P.fromDay(P.toDay(m === 11 ? `${y + 1}-01-01` : `${y}-${String(m + 2).padStart(2, '0')}-01`) - 1);
+    const pm = (m + 11) % 12, py = m === 0 ? y - 1 : y;
+    return { from, to, title: `${cap1(MONTHS[m])} ${y}`, prev: { from: `${py}-${String(pm + 1).padStart(2, '0')}-01`, to: P.fromDay(P.toDay(from) - 1) }, word: 'el mes anterior' };
+  }
+  if (ui.stats === 'año') { const y = y0 + o; return { from: `${y}-01-01`, to: `${y}-12-31`, title: String(y), prev: { from: `${y - 1}-01-01`, to: `${y - 1}-12-31` }, word: 'el año anterior' }; }
+  return { from: '0000-01-01', to: '9999-12-31', title: 'Desde el principio', prev: null };
+}
+
+/** Barras horizontales con etiqueta directa (nombre a la izquierda, valor al final). */
+function hbars(rows, { color = null, max = null } = {}) {
+  max = max || Math.max(1, ...rows.map(r => r.v));
+  return `<div class="hbars">${rows.map(r => `<div class="hb" data-tip="${esc(r.tip || `${r.label}: ${fmtMin(r.v)}`)}"><span class="hbl">${r.dot ? `<i class="swatch" style="background:${esc(r.dot)}"></i>` : ''}${esc(r.label)}</span><span class="hbt"><i style="width:${Math.max(1.5, r.v / max * 100)}%;background:${esc(r.dot || color || 'var(--h3)')}"></i></span><b class="hbv">${r.text ?? fmtH(r.v, 1)}</b></div>`).join('')}</div>`;
+}
+
+function statsSection() {
+  const rg = statsRange();
+  const st = S.statsFor(state, rg.from, rg.to);
+  // si el periodo está en curso, se compara con el mismo tramo del anterior (p. ej. del 1 al 17)
+  const running = rg.prev && rg.from <= today && rg.to >= today;
+  if (running) rg.prev.to = P.fromDay(Math.min(P.toDay(rg.prev.to), P.toDay(rg.prev.from) + daysBetween(rg.from, today)));
+  const prev = rg.prev ? S.statsFor(state, rg.prev.from, rg.prev.to) : null;
+  const seg = `<div class="seg" role="group">${[['semana', 'Semana'], ['mes', 'Mes'], ['año', 'Año'], ['todo', 'Todo']].map(([k, l]) => `<button data-act="stats" data-v="${k}" aria-pressed="${ui.stats === k}">${l}</button>`).join('')}</div>`;
+  const nav = ui.stats !== 'todo' ? `<span class="row-gap"><button class="icon-btn" data-act="stats-nav" data-d="-1" aria-label="Anterior">${chev(-1)}</button><button class="icon-btn" data-act="stats-nav" data-d="1" aria-label="Siguiente"${ui.statsOffset >= 0 ? ' disabled' : ''}>${chev(1)}</button></span>` : '';
+  let h = `<div style="margin-top:12px">${seg}</div><div class="hhead" style="margin:12px 4px 0"><b style="font-size:20px">${rg.title}</b>${nav}</div>`;
+  if (!st.sessions) return h + `<div class="card empty" style="margin-top:10px"><b>Sin registros en este periodo</b>Las estadísticas salen de las tareas que marcas como hechas y de tus sesiones libres.</div>`;
+  const delta = prev && prev.total ? st.total - prev.total : null;
+  h += `<div class="tiles">
+    <div class="tile"><small>Horas</small><b>${fmtH(st.total, st.total >= 600 ? 0 : 1)}</b>${delta != null ? `<span class="${delta >= 0 ? 'up' : 'down'}">${delta >= 0 ? '▲' : '▼'} ${fmtH(Math.abs(delta), 1)} vs ${running ? 'el mismo tramo de ' : ''}${rg.word}</span>` : ''}</div>
+    <div class="tile"><small>Días con estudio</small><b>${st.days}</b></div>
+    <div class="tile"><small>Sesiones</small><b>${st.sessions}</b></div>
+    <div class="tile"><small>Media por sesión</small><b>${fmtMin(st.avgSession)}</b></div>
+  </div>`;
+  h += `<div class="card"><b class="ct">Horas por asignatura</b>${hbars(st.bySubject.map(r => { const sj = r.subjectId ? subjOf(r.subjectId) : { name: 'Sin asignatura', color: '#a09a8c' }; return { label: sj.name, v: r.minutes, dot: sj.color, tip: `${sj.name}: ${fmtMin(r.minutes)} (${Math.round(r.minutes / st.total * 100)} %)${r.understanding ? ` · entendimiento medio ${num(r.understanding, 1)}/5` : ''}` }; }))}<p class="tipline" aria-live="polite"></p></div>`;
+  h += `<div class="card"><b class="ct">En qué se fue el tiempo</b>${hbars(st.byAct.map(r => ({ label: ACT_NAMES[r.k] || r.k, v: r.minutes, tip: `${ACT_NAMES[r.k] || r.k}: ${fmtMin(r.minutes)} (${Math.round(r.minutes / st.total * 100)} %)` })))}<p class="tipline" aria-live="polite"></p></div>`;
+  const wmax = Math.max(1, ...st.byWeekday);
+  h += `<div class="card"><b class="ct">Por día de la semana</b><div class="cols">${st.byWeekday.map((m, i) => `<div class="col" data-tip="${cap1(DAYS[i])}: ${fmtMin(m)} en total"><b>${m ? num(m / 60, m >= 600 ? 0 : 1) : ''}</b><span><i style="height:${m ? Math.max(3, m / wmax * 100) : 0}%"></i></span><small>${DSHORT[i]}</small></div>`).join('')}</div><p class="tipline" aria-live="polite">Horas totales de cada día de la semana en el periodo.</p></div>`;
+  const ss = st.status, planned = ss.done + ss.partial + ss.skipped;
+  h += `<div class="card"><b class="ct">Cumplimiento de la agenda</b>${planned ? `<div class="tiles in">
+      <div class="tile"><small>Hechas</small><b>${ss.done}</b></div><div class="tile"><small>En parte</small><b>${ss.partial}</b></div><div class="tile"><small>Saltadas</small><b>${ss.skipped}</b></div><div class="tile"><small>Sesiones libres</small><b>${ss.free}</b></div></div>
+      <p class="mut" style="font-size:14px;margin-top:8px">${Math.round((ss.done + ss.partial * 0.5) / planned * 100)} % de las tareas de la agenda hechas (las parciales cuentan la mitad).</p>` : '<p class="mut" style="font-size:15px">Aún no hay tareas de la agenda registradas en este periodo.</p>'}</div>`;
+  const und = st.bySubject.filter(r => r.understanding);
+  if (und.length) h += `<div class="card"><b class="ct">Entendimiento medio (1–5)</b>${hbars(und.map(r => { const sj = subjOf(r.subjectId); return { label: sj.name, v: r.understanding, dot: sj.color, text: num(r.understanding, 1), tip: `${sj.name}: ${num(r.understanding, 1)} sobre 5 en tus valoraciones` }; }), { max: 5 })}<p class="tipline" aria-live="polite"></p></div>`;
+  h += `<p class="hint">Todo sale de tu registro en este dispositivo. Toca una barra para ver el detalle.</p>`;
+  return h;
+}
+
+/* ------------------------------------------------------------- jardín */
+function plantData(e, es) {
+  const done = state.log.filter(l => l.examId === e.id && l.status !== 'skipped').reduce((t, l) => t + (l.minutes || 0), 0);
+  const left = e.status === 'archived' ? 0 : es ? es.work : 0;
+  const frac = done + left > 0 ? done / (done + left) : 0;
+  const last = S.lastStudy(state, e.id);
+  const since = last ? daysBetween(last, today) : null;
+  const sp = G.speciesOf(e.id);
+  const stage = G.stageOf(frac);
+  const thirst = e.status === 'archived' ? 'fresh' : G.thirstOf(since);
+  const drops = new Set(state.log.filter(l => l.examId === e.id && l.status !== 'skipped' && l.minutes > 0 && l.date > P.addDays(today, -7)).map(l => l.date)).size;
+  return { done, frac, since, sp, stage, thirst, drops, today: state.log.some(l => l.examId === e.id && l.date === today && l.status !== 'skipped' && l.minutes > 0) };
+}
+const THIRST_TEXT = { seed: 'Recién plantada: riégala con tu primera sesión', fresh: 'Bien regada', thirsty: 'Tiene sed', wilted: 'Mustia: lleva días sin estudio' };
+
+function plantCard(e, es) {
+  const d = plantData(e, es), s = subjOf(e.subjectId);
+  return `<div class="card plantcard" style="--c:${esc(s.color)}">${G.plantSVG({ species: d.sp.k, stage: d.stage, state: d.thirst, pot: s.color, size: 84, label: `${d.sp.name}, ${G.STAGES[d.stage]}` })}
+    <div><b>${d.sp.name} · ${G.STAGES[d.stage]}</b><p class="mut" style="font-size:14px">${Math.round(d.frac * 100)} % del trabajo hecho · ${THIRST_TEXT[d.thirst]}${d.since != null ? ` (última sesión ${d.since === 0 ? 'hoy' : d.since === 1 ? 'ayer' : `hace ${d.since} días`})` : ''}</p>
+    <p class="drops" aria-label="${d.drops} días regada en la última semana">${'💧'.repeat(d.drops)}${'<i>·</i>'.repeat(7 - d.drops)}</p>
+    ${e.status !== 'archived' ? `<button class="btn small" data-act="water" data-id="${e.id}">${d.today ? 'Regada hoy ✓' : '💧 Regar'}</button>` : ''}</div></div>`;
+}
+
+function gardenSection() {
+  const est = new Map((state.plan?.estimates || []).map(x => [x.examId, x]));
+  const act = S.activeExams(state).sort((a, b) => a.date.localeCompare(b.date));
+  const arch = state.exams.filter(e => e.status === 'archived');
+  let h = `<p class="mut" style="font-size:15px;margin:12px 4px 0">Cada examen es una planta. Crece con el trabajo que haces y se mustia si pasas 4 días sin estudiar esa asignatura. Se riega estudiando 💧.</p>`;
+  if (!act.length && !arch.length) return h + `<div class="card empty" style="margin-top:12px"><b>Aún no hay plantas</b>Crea un examen y aparecerá su semilla.</div>`;
+  h += `<div class="garden">${act.map(e => {
+    const d = plantData(e, est.get(e.id)), s = subjOf(e.subjectId);
+    return `<button class="pot ${d.thirst}" data-act="water" data-id="${e.id}" style="--c:${esc(s.color)}">${G.plantSVG({ species: d.sp.k, stage: d.stage, state: d.thirst, pot: s.color, size: 96, label: `${s.name}: ${d.sp.name}, ${G.STAGES[d.stage]}` })}
+      <b>${esc(s.name)}</b><small>${G.STAGES[d.stage]} · ${Math.round(d.frac * 100)} %</small><small class="th">${d.today ? 'Regada hoy 💧' : d.thirst === 'wilted' ? 'Mustia 🥀' : d.thirst === 'thirsty' ? 'Tiene sed' : d.thirst === 'seed' ? 'Sin regar aún' : 'Bien'}</small></button>`;
+  }).join('')}</div>`;
+  if (arch.length) h += `<h2 class="sh">Invernadero <span>${arch.length}</span></h2><div class="garden small">${arch.map(e => {
+    const d = plantData(e, null), s = subjOf(e.subjectId);
+    return `<button class="pot" data-act="open-exam" data-id="${e.id}" style="--c:${esc(s.color)}">${G.plantSVG({ species: d.sp.k, stage: d.stage, state: 'fresh', pot: s.color, size: 72, label: `${s.name}: ${d.sp.name}` })}<b>${esc(s.name)}</b><small>${dmed(e.date)}${e.result?.grade != null ? ` · ${num(e.result.grade, 1)}` : ''}</small></button>`;
+  }).join('')}</div>`;
+  h += `<p class="hint">La etapa sale de la fracción de horas hechas sobre hechas + pendientes. Las gotas son los días con estudio de la última semana.</p>`;
+  return h;
+}
+
+function waterPlant(examId) {
+  const e = S.examOf(state, examId); if (!e) return;
+  const s = subjOf(e.subjectId);
+  const d = plantData(e, (state.plan?.estimates || []).find(x => x.examId === e.id));
+  if (d.today) { toast(`${d.sp.name} de ${s.name} ya está regada hoy 💧 ¡Bien!`); return; }
+  ui.free = { mode: 'pomodoro', examId: e.id, topicId: '', phase: '' };
+  freeStartSheet();
+  toast(`Para regar ${d.thirst === 'wilted' ? 'y revivir ' : ''}tu ${d.sp.name.toLowerCase()}, estudia un pomodoro de ${s.name}`);
 }
 
 /** Retención actual de cada tema estudiado, agrupada por asignatura. */
@@ -692,6 +993,7 @@ function viewExamen() {
     <div class="actions"><button class="btn sec" data-act="unarchive" data-id="${e.id}">Reactivar</button><button class="btn danger" data-act="delete-exam" data-id="${e.id}">Eliminar</button></div>`;
     return h;
   }
+  h += plantCard(e, es);
   if (es) {
     h += `<h2 class="sh">Horas pendientes <span>${fmtH(es.total, 1)}</span></h2><div class="card"><table class="tbl"><tbody>${hoursRows(es).map(([k, v]) => `<tr><td>${k}</td><td class="n">${fmtH(v, 1)}</td></tr>`).join('')}</tbody><tfoot><tr><td>Total</td><td class="n">${fmtH(es.total, 1)}</td></tr></tfoot></table>
       <p class="hint" style="margin:10px 0 0">Temario hasta el ${dmed(P.addDays(es.phaseDeadline, -1))}. Ventana de repaso final desde el ${dmed(es.windowStart)}. ${es.g.n} repaso${es.g.n > 1 ? 's' : ''} espaciado${es.g.n > 1 ? 's' : ''} por tema (± importancia), dominio mínimo ${Math.round(es.g.minMastery * 100)} %.</p></div>`;
@@ -718,9 +1020,9 @@ function viewExamen() {
     const mast = est2?.mastery?.count ? ` · dominio ${Math.round(est2.mastery.mastery * 100)} %` : '';
     const ret = P.topicRetention(t, e, inp.events, inp.assessments, T);
     return `<button class="row" data-act="topic" data-id="${t.id}"><span class="rl">${esc(t.name)}<small>${topicSize(t)} · ${P.DIFF_LABEL[t.difficulty || e.difficulty]} · imp. ${t.importance || 'media'}${mast}${ret ? ` · recuerdas ~${pct(ret.R)}` : ''}</small>
-      <span class="pbars">${bars.join('')}</span><small class="phl">${tp.all.map(f => PH_SHORT[f]).join(' · ')}</small></span><span class="chev">${chev(1)}</span></button>`;
+      <span class="pbars">${bars.join('')}</span><small class="phl">${tp.all.map(f => PH_SHORT[f]).join(' · ')}${tp.auto ? ' (auto)' : ''}</small></span><span class="chev">${chev(1)}</span></button>`;
   }).join('')}</div>`;
-  h += `<div class="actions"><button class="btn sec" data-act="subject-speeds" data-id="${e.subjectId}">Velocidades de la asignatura</button><button class="btn sec" data-act="archive-ask" data-id="${e.id}">Archivar</button><button class="btn danger wide" data-act="delete-exam" data-id="${e.id}">Eliminar examen</button></div>`;
+  h += `<div class="actions"><button class="btn" data-act="calib" data-id="${e.subjectId}">⏱ Calcular cuánto tardo</button><button class="btn sec" data-act="subject-speeds" data-id="${e.subjectId}">Velocidades de la asignatura</button><button class="btn sec" data-act="archive-ask" data-id="${e.id}">Archivar</button><button class="btn danger wide" data-act="delete-exam" data-id="${e.id}">Eliminar examen</button></div>`;
   return h;
 }
 const topicSize = t => [Number(t.amount) ? `${num(t.amount, 0)} ${unitWord(t.unit, t.amount)}` : '', Number(t.exercises) ? `${num(t.exercises, 0)} ejerc. prácticos` : ''].filter(Boolean).join(' + ') || 'sin cantidad';
@@ -758,20 +1060,20 @@ function timeline(e, topics) {
 
 /* --------------------------------------------------------------- EDITOR */
 function lastPhasesFor(subjectId) {
-  const prev = state.exams.filter(e => e.subjectId === subjectId && Array.isArray(e.phases) && e.phases.length).sort((a, b) => b.date.localeCompare(a.date))[0];
-  return prev ? prev.phases.slice() : P.DEFAULT_PHASES.slice();
+  const prev = state.exams.filter(e => e.subjectId === subjectId).sort((a, b) => b.date.localeCompare(a.date))[0];
+  return prev && Array.isArray(prev.phases) && prev.phases.length ? prev.phases.slice() : null;
 }
 
 function newDraft(e) {
   if (e) {
     return {
-      exam: { ...e, phases: Array.isArray(e.phases) && e.phases.length ? e.phases.slice() : P.DEFAULT_PHASES.slice() },
+      exam: { ...e, phases: Array.isArray(e.phases) && e.phases.length ? e.phases.slice() : null },
       subjectName: subjOf(e.subjectId).name, color: subjOf(e.subjectId).color, subjectId: e.subjectId,
       topics: S.topicsOf(state, e.id).map(t => ({ ...t })), paste: '', isNew: false
     };
   }
   return {
-    exam: { id: null, date: P.addDays(today, 28), time: '', type: 'desarrollo', theoryShare: 0.5, target: 7, importance: 'media', difficulty: 'media', finalReviewDays: 5, dailyCapHours: null, eveExclusive: true, eveOtherMin: 90, startDate: '', finishDate: '', phases: P.DEFAULT_PHASES.slice() },
+    exam: { id: null, date: P.addDays(today, 28), time: '', type: 'desarrollo', theoryShare: 0.5, target: 7, importance: 'media', difficulty: 'media', finalReviewDays: 5, dailyCapHours: null, eveExclusive: true, eveOtherMin: 90, startDate: '', finishDate: '', phases: null },
     subjectId: null, subjectName: '', color: S.nextColor(state), topics: [], paste: '', isNew: true
   };
 }
@@ -817,14 +1119,27 @@ function viewEditor() {
     </details>
   </div>
   <h2 class="sh">Cómo estudias esta asignatura</h2>
-  <div class="card">
-    <p class="mut" style="font-size:15px">Fases que haces en cada tema. Cada tema puede cambiarlas abajo.</p>
+  <div class="card">${Array.isArray(e.phases) && e.phases.length ? `
+    <div class="smh"><b>Fases personalizadas</b><button class="lnk" data-act="phases-auto">Volver a automático</button></div>
+    <p class="mut" style="font-size:15px;margin-top:4px">Fases que haces en cada tema. Cada tema puede cambiarlas abajo.</p>
     ${phaseChips(e.phases, 'data-scope="exam"')}
-    <p class="hint" style="margin:8px 4px 0">Ejercicios prácticos y Repasar ejercicios cuentan los ejercicios de cada tema. Los repasos son espaciados: van después de terminar el tema.</p>
+    <p class="hint" style="margin:8px 4px 0">Ejercicios prácticos y Repasar ejercicios cuentan los ejercicios de cada tema. Los repasos son espaciados: van después de terminar el tema.</p>` : `
+    <div class="smh"><b>Automático (recomendado)</b><span class="rchip good">auto</span></div>
+    <p style="font-size:15px;margin-top:6px">Tú solo indicas las páginas y los ejercicios de cada tema. La app decide qué hacer con cada uno según el tipo de examen (${esc(P.EXAM_TYPES[e.type]?.label.toLowerCase() || '')}):</p>
+    <ul class="autoph">
+      <li><b>Solo teoría:</b> ${P.autoPhases({ amount: 1 }, e).map(f => PH_SHORT[f]).join(' → ')}</li>
+      <li><b>Teoría + ejercicios:</b> ${P.autoPhases({ amount: 1, exercises: 1 }, e).map(f => PH_SHORT[f]).join(' → ')}</li>
+      <li><b>Solo ejercicios (boletín):</b> ${P.autoPhases({ exercises: 1 }, e).map(f => PH_SHORT[f]).join(' → ')}</li>
+    </ul>
+    <p class="hint" style="margin:8px 4px 0">Cada tarea del día te sugiere además una técnica con respaldo científico (recuerdo activo, mapas de memoria, flashcards, tests…).</p>
+    <button class="btn small sec" style="margin-top:10px" data-act="phases-custom">Personalizar fases</button>`}
   </div>
   <h2 class="sh">Temas <span>${d.topics.length}</span></h2>
   <div class="card">
-    <label class="field" style="margin-top:0"><span>Pega tu lista (una línea por tema)</span><textarea class="inp" data-f="paste" placeholder="Tema 1. Fotosíntesis — 23 págs&#10;Tema 2. Respiración — 18 págs&#10;Boletín 1 — 12 ejercicios">${esc(d.paste)}</textarea></label>
+    <div class="claude-box"><b>✨ Que Claude haga la lista</b>
+      <ol><li>Copia el prompt.</li><li>Ábrelo en Claude y adjunta tus apuntes y boletines (PDF o fotos).</li><li>Copia su respuesta y pulsa «Pegar respuesta».</li></ol>
+      <div class="row-gap wrap"><button class="btn small" data-act="claude-list">Copiar prompt para Claude</button><button class="btn small sec" data-act="claude-paste">Pegar respuesta de Claude</button></div></div>
+    <label class="field"><span>O pega tu lista (una línea por tema)</span><textarea class="inp" data-f="paste" placeholder="Tema 1. Fotosíntesis — 23 págs&#10;Tema 2. Respiración — 18 págs&#10;Boletín 1 — 12 ejercicios">${esc(d.paste)}</textarea></label>
     <div class="row-gap" style="margin-top:10px"><button class="btn small" data-act="parse">Convertir en temas</button><button class="btn small sec" data-act="add-topic">+ Tema</button></div>
     <div id="trows">${d.topics.map((t, i) => topicRow(t, i, e)).join('')}</div>
   </div>
@@ -844,8 +1159,9 @@ function initOptions(t, e) {
 function topicRow(t, i, e) {
   const sel = (f, opts, v) => `<select class="inp" data-ti="${i}" data-tf="${f}">${opts.map(([k, l]) => `<option value="${k}"${String(v ?? '') === k ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
   const own = Array.isArray(t.phases) && t.phases.length;
-  const ph = own ? t.phases : e.phases;
   const tp = P.topicPhases(t, e);
+  const custom = Array.isArray(e.phases) && e.phases.length;
+  const ph = own ? t.phases : custom ? e.phases : tp.all;
   const k = Math.min(Number(t.initialPhase) || 0, tp.seq.length + 1);
   return `<div class="trow">
     <input class="inp" data-ti="${i}" data-tf="name" value="${esc(t.name)}" placeholder="Nombre del tema" aria-label="Nombre">
@@ -859,9 +1175,9 @@ function topicRow(t, i, e) {
       ${sel('initialPhase', initOptions(t, e), String(k))}
     </div>
     ${k >= 1 && k <= tp.seq.length || k === 0 ? (k < tp.seq.length ? `<label class="prog"><small>De ${PH_SHORT[tp.seq[k]].toLowerCase()} llevas (${tp.seq[k] >= 5 || t.unit === 'exercises' ? 'ejerc.' : 'págs.'})</small><input class="inp" data-ti="${i}" data-tf="initialProgress" type="number" inputmode="numeric" min="0" value="${t.initialProgress || ''}" placeholder="0"></label>` : '') : ''}
-    <div class="tph"><small>${own ? 'Fases propias de este tema' : 'Fases de la asignatura'}${own ? ` · <button type="button" class="lnk" data-act="phase-reset" data-i="${i}">usar las de la asignatura</button>` : ''}</small>
+    ${!own && !custom ? `<div class="tph"><small>Fases (auto): ${tp.all.map(f => PH_SHORT[f]).join(' → ') || '—'} · <button type="button" class="lnk" data-act="topic-custom" data-i="${i}">cambiar</button></small></div>` : `<div class="tph"><small>${own ? 'Fases propias de este tema' : 'Fases de la asignatura'}${own ? ` · <button type="button" class="lnk" data-act="phase-reset" data-i="${i}">${custom ? 'usar las de la asignatura' : 'volver a automático'}</button>` : ''}</small>
       ${phaseChips(ph, `data-scope="topic" data-i="${i}"`, { inherit: !own })}
-      ${(ph.includes(5) || ph.includes(6)) && !(Number(t.exercises) > 0) ? '<small class="warnx">Indica cuántos ejercicios tiene para que cuenten las fases de ejercicios.</small>' : ''}</div>
+      ${(ph.includes(5) || ph.includes(6)) && !(Number(t.exercises) > 0) ? '<small class="warnx">Indica cuántos ejercicios tiene para que cuenten las fases de ejercicios.</small>' : ''}</div>`}
     <button type="button" class="del" data-act="del-topic" data-i="${i}">Quitar</button>
   </div>`;
 }
@@ -877,6 +1193,7 @@ function draftState() {
 }
 function cleanExam(e) {
   const x = { ...e };
+  if (!Array.isArray(x.phases) || !x.phases.length) x.phases = null;
   if (!x.startDate) delete x.startDate;
   if (!x.finishDate || x.finishDate >= x.date) delete x.finishDate;
   if (x.startDate && x.startDate >= x.date) delete x.startDate;
@@ -962,7 +1279,7 @@ function speedTable(subjectId, unit) {
     ${phases.map(f => `<tr><td>${lab(f)}</td>${P.DIFFS.map(d => {
       const own = state.speeds.find(x => (x.subjectId || null) === subjectId && x.unit === unit && Number(x.phase) === f && x.difficulty === d);
       const ref = subjectId ? P.speedFor({ ...inp, speeds: state.speeds.filter(x => !x.subjectId) }, null, unit, f, d).value : P.DEFAULT_SPEEDS[unit][f][d];
-      return `<td class="n"><input type="number" inputmode="decimal" step="0.5" min="0" data-speed="${subjectId || ''}|${unit}|${f}|${d}" value="${own ? own.value : ''}" placeholder="${num(ref, 1)}" aria-label="${P.PHASE_NAMES[f]} ${P.DIFF_LABEL[d]}"${own?.source === 'learned' ? ' class="learned"' : ''}></td>`;
+      return `<td class="n"><input type="number" inputmode="decimal" step="0.5" min="0" data-speed="${subjectId || ''}|${unit}|${f}|${d}" value="${own ? own.value : ''}" placeholder="${num(ref, 1)}" aria-label="${P.PHASE_NAMES[f]} ${P.DIFF_LABEL[d]}"${own && own.source !== 'manual' ? ` class="${own.source}"` : ''}></td>`;
     }).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 
@@ -985,6 +1302,7 @@ function viewOnboarding() {
   }
   return `<div class="onb">${steps}<h1 class="lt">Velocidades de estudio</h1><p class="lsub">Páginas de apuntes por hora en cada fase. Son valores de partida: cámbialos si no se parecen a tu ritmo. La app los ajusta con tus sesiones reales.</p>
     ${speedTable(null, 'pages')}
+    <div class="card" style="margin-top:12px;font-size:15px"><b>¿No sabes cuánto tardas?</b> Déjalo así: son valores estándar. Después, en cada asignatura, <b>«Calcular cuánto tardo»</b> te cronometra 30 min de estudio normal y ajusta todas sus fases a tu ritmo real.</div>
     <p class="hint">Los ejercicios prácticos se cuentan aparte (15 / 25 / 40 min cada uno según dificultad); se ajustan en Ajustes.</p>
     <div class="actions"><button class="btn sec" data-act="onb-prev">Atrás</button><button class="btn" data-act="onb-done">Crear mi primer examen</button></div></div>`;
 }
@@ -1013,8 +1331,10 @@ function taskSheet(t) {
       <dt>Prioridad</dt><dd>${P.priorityLabel(t.priority)} (P = ${num(t.priority, 2)})</dd>
     </dl>
     ${t.why ? `<div class="why"><small>Por qué ${isToday ? 'hoy' : 'ese día'}</small>${esc(t.why)}</div>` : ''}
+    ${coachBlock(t)}
     ${t.how ? `<div class="why"><small>De dónde salen los minutos</small>${esc(t.how)}</div>` : ''}
     <div class="actions">
+      ${!isPast && todayMood() === 'bajo' ? `<button class="btn wide" data-act="timer-start" data-mode="pomodoro" data-short="1" data-id="${esc(t.id)}">${icon('play', 18)} Pomodoro corto 15/5</button>` : ''}
       ${!isPast ? `<button class="btn" data-act="timer-start" data-mode="pomodoro" data-id="${esc(t.id)}">${icon('play', 18)} Pomodoro</button><button class="btn" data-act="timer-start" data-mode="stopwatch" data-id="${esc(t.id)}">${icon('free', 18)} Cronómetro</button>` : ''}
       <button class="btn sec" data-act="t-done" data-id="${esc(t.id)}">✓ Hecha</button>
       <button class="btn sec" data-act="t-partial" data-id="${esc(t.id)}">Parcial…</button>
@@ -1109,6 +1429,7 @@ function freeFinishSheet(minutes) {
 /* ------------------------------------------------------- temporizador */
 function timerTitle(tm) {
   if (!tm) return '';
+  if (tm.free?.calib) return `Midiendo tu ritmo · ${subjOf(tm.free.calib.subjectId).name}`;
   if (tm.task) return `${tm.task.activity} · ${[tm.task.subject, tm.task.topic].filter(Boolean).join(' · ')}`;
   const f = tm.free || {};
   const e = S.examOf(state, f.examId), t = S.topicOf(state, f.topicId);
@@ -1134,7 +1455,7 @@ function timerSheet() {
   openSheet(`<p class="sub" style="font-weight:600;text-align:center"><i class="subjdot" style="background:${esc(col)}"></i>${esc(timerTitle(tm))}</p>
     <div class="timer">
       ${tm.task ? `<p class="sub">${esc(tm.task.objective)}</p>` : ''}
-      <p class="pphase" id="pPhase">${pomo ? pomoLabel(pi) : 'Cronómetro'}</p>
+      <p class="pphase" id="pPhase">${pomo ? pomoLabel(pi) : tm.free?.calib ? 'Estudia con normalidad · mínimo 30 min' : 'Cronómetro'}</p>
       <div class="ring"><svg viewBox="0 0 120 120" width="230" height="230"><circle cx="60" cy="60" r="52" fill="none" class="rbg" stroke-width="10"/><circle id="ringP" cx="60" cy="60" r="52" fill="none" stroke="${esc(col)}" stroke-width="10" stroke-linecap="round" stroke-dasharray="326.7" stroke-dashoffset="326.7"/></svg><div class="clock" data-clock>${clockText(tm)}</div></div>
       <p class="sub" id="pStudy">${pomo ? `Estudio: ${fmtMin(Math.round(pi.study / 60000))}` : tm.task ? `Previsto: ${fmtMin(tm.task.minutes)}` : ''}</p>
     </div>
@@ -1174,7 +1495,8 @@ function tickTimer() {
     const sk = document.getElementById('pSkip'); if (sk) sk.hidden = pi.phase !== 'break';
   } else if (r) {
     const el = S.timerElapsed(tm);
-    const goal = tm.task ? tm.task.minutes : 60;
+    const goal = tm.task ? tm.task.minutes : tm.free?.calib ? 30 : 60;
+    if (tm.free?.calib && !tm.free.calib.rang && el >= 30 * 60000 && tm.running) { tm.free.calib.rang = true; beep(); toast('30 min: ya puedes parar y medir (o seguir un poco más)'); S.save(state); }
     r.setAttribute('stroke-dashoffset', String(326.7 * (1 - Math.min(1, el / 60000 / Math.max(1, goal)))));
   }
 }
@@ -1265,7 +1587,9 @@ function subjectSpeedsSheet(subjectId) {
   ui.sheet = { kind: 'speeds', subjectId };
   const tps = state.topics.filter(t => state.exams.some(e => e.id === t.examId && e.subjectId === subjectId));
   const ex = tps.some(t => t.unit === 'exercises' || Number(t.exercises) > 0);
-  openSheet(`<h2>Velocidades de ${esc(subjOf(subjectId).name)}</h2><p class="sub">Déjalas en blanco para usar las generales (en gris).</p>
+  const k = S.speedKnowledge(state, subjectId);
+  openSheet(`<h2>Velocidades de ${esc(subjOf(subjectId).name)}</h2><p class="sub">${k.calibrated ? `${k.calibrated} medición${k.calibrated > 1 ? 'es' : ''} de tu ritmo. ` : ''}En blanco se usan las generales (en gris). En naranja, las estimadas a partir de tus mediciones.</p>
+    <div class="row-gap wrap" style="margin-top:12px"><button class="btn small" data-act="calib" data-id="${subjectId}">⏱ Calcular cuánto tardo</button>${k.own ? `<button class="btn small sec" data-act="speeds-std" data-id="${subjectId}">Usar valores estándar</button>` : ''}</div>
     <div style="margin-top:12px">${speedTable(subjectId, 'pages')}${ex ? '<div style="height:10px"></div>' + speedTable(subjectId, 'exercises') : ''}</div>
     <div class="actions"><button class="btn wide" data-act="close">Listo</button></div>`);
 }
@@ -1338,7 +1662,89 @@ async function onClick(ev) {
     case 'timer-start': {
       const t = findTask(id); if (!t) return;
       if (state.timer && state.timer.task?.id !== t.id && !confirm('Ya hay una sesión en curso. ¿Descartarla y empezar esta?')) return;
-      S.startTimer(state, t, { mode: b.dataset.mode || 'stopwatch' }); unlockAudio(); await S.save(state); render(); timerSheet(); return;
+      S.startTimer(state, t, { mode: b.dataset.mode || 'stopwatch', pomo: b.dataset.short ? { work: 15, brk: 5 } : null }); unlockAudio(); await S.save(state); render(); timerSheet(); return;
+    }
+    // entrenadora
+    case 'ci': {
+      ui.checkin = ui.checkin || {};
+      ui.checkin[b.dataset.k] = Number(b.dataset.v);
+      if (ui.checkin.energy && ui.checkin.focus) {
+        S.setCheckin(state, today, ui.checkin); ui.checkin = null; sugCache.clear();
+        await S.save(state); render();
+        const m = todayMood();
+        toast(m === 'bajo' ? 'Anotado. Hoy, versión suave: mira las sugerencias 💛' : m === 'alto' ? '¡A por ello! Empieza por lo difícil 🔥' : 'Anotado. Las técnicas de hoy se adaptan a ti');
+      } else for (const x of document.querySelectorAll(`[data-act=ci][data-k=${b.dataset.k}]`)) x.setAttribute('aria-pressed', String(x === b));
+      return;
+    }
+    case 'ci-edit': ui.checkin = {}; render(); return;
+    case 'ci-cancel': ui.checkin = null; render(); return;
+    case 'lighten': {
+      const h = P.dayHours(S.engineInput(state, today), today);
+      const nh = S.lightenDay(state, today, h, 'Día suave (check-in)');
+      return commit(`Hoy ${num(nh, 1)} h en vez de ${num(h, 1)} h; el resto se reparte en los demás días`, { undo: null });
+    }
+    case 'lighten-undo': S.undoLighten(state, today); return commit('Vuelves a las horas normales de hoy', { explain: true });
+    case 'copy-prompt': return copyText(promptFor(b.dataset.p, b.dataset.topic));
+    case 'dismiss': state.dismissed.push(b.dataset.k); await S.save(state); render(); return;
+    case 'challenge-done': state.challenges[today] = { ...(state.challenges[today] || {}), done: true }; await S.save(state); render(); toast('⭐ ¡Reto superado! Lo estás haciendo genial'); return;
+    case 'deep-go': {
+      const t = S.topicOf(state, b.dataset.topic); if (!t) return;
+      if (state.timer && !confirm('Ya hay una sesión en curso. ¿Descartarla y empezar esta?')) return;
+      state.dismissed.push(`deep|${t.id}|${today}`);
+      S.startTimer(state, null, { mode: 'pomodoro', free: { examId: t.examId, topicId: t.id, phase: 1, deep: true } });
+      unlockAudio(); await S.save(state); render(); timerSheet(); return;
+    }
+    case 'calib': closeSheet(); ui.calib = null; return calibStartSheet(id);
+    case 'calib-go': {
+      if (state.timer && !confirm('Ya hay una sesión en curso. ¿Descartarla y empezar a medir?')) return;
+      const c = ui.calib;
+      S.startTimer(state, null, { mode: 'stopwatch', free: { examId: c.examId || null, topicId: c.topicId || null, phase: Number(c.phase) || 1, calib: { subjectId: c.subjectId } } });
+      unlockAudio(); await S.save(state); render(); timerSheet(); return;
+    }
+    case 'calib-save': {
+      const tm = state.timer; if (!tm?.free?.calib) return;
+      const f = tm.free;
+      const minutes = readNum($('#fMin').value), units = readNum($('#fUnits').value);
+      if (minutes < 10) { toast('Hacen falta al menos 10 minutos para medir algo'); return; }
+      if (!(units > 0)) { toast('Indica cuántas páginas o ejercicios avanzaste'); return; }
+      const perceived = ui.rate?.perceived || 'media';
+      const t = S.topicOf(state, f.topicId);
+      const inp0 = S.engineInput(state, today);
+      const before = examHoursFor(f.calib.subjectId, inp0);
+      const entry = S.logFreeSession(state, { examId: f.examId, topicId: f.topicId, phase: t ? f.phase : null, minutes, units: t ? units : null, perceived, note: 'Medición de ritmo' }, today);
+      if (!t) { entry.activity = 'Medición de ritmo'; entry.phase = null; }
+      const res = S.calibrate(state, { subjectId: f.calib.subjectId, phase: f.phase, unit: t?.unit || 'pages', difficulty: perceived, units, minutes, date: today, logId: entry.id });
+      entry.calibrationId = res.id;
+      ui.proposalHours.clear(); ui.rate = null;
+      S.recompute(state, today);
+      const after = examHoursFor(f.calib.subjectId, S.engineInput(state, today));
+      await commit(null);
+      return calibResultSheet(res, before, after);
+    }
+    case 'calib-undo': {
+      const l = state.log[state.log.length - 1];
+      if (l?.calibrationId === id) S.undoLast(state, l.id); else S.undoCalibration(state, id);
+      closeSheet(); return commit('Medición deshecha', { explain: true });
+    }
+    case 'speeds-std': {
+      if (!confirm(`¿Usar los valores estándar en ${subjOf(id).name}? Se borran sus velocidades propias y sus mediciones.`)) return;
+      S.resetSubjectSpeeds(state, id); state.dismissed.push('calib|' + id); closeSheet();
+      return commit('Velocidades estándar', { explain: true });
+    }
+    case 'water': return waterPlant(id);
+    case 'prog': ui.prog = b.dataset.v; render(); return;
+    case 'stats': ui.stats = b.dataset.v; ui.statsOffset = 0; render(); return;
+    case 'stats-nav': ui.statsOffset += Number(b.dataset.d); render(); return;
+    case 'phases-auto': ui.editor.exam.phases = null; for (const t of ui.editor.topics) delete t.phases; rerenderEditor(); return;
+    case 'phases-custom': ui.editor.exam.phases = P.autoPhases({ amount: 1, exercises: ui.editor.topics.some(t => Number(t.exercises) > 0) ? 1 : 0 }, ui.editor.exam); rerenderEditor(); return;
+    case 'topic-custom': { const t = ui.editor.topics[Number(b.dataset.i)]; t.phases = P.topicPhases(t, ui.editor.exam).all.slice(); rerenderEditor(); return; }
+    case 'claude-list': return copyText(C.PROMPTS.topicList({ subject: (ui.editor.subjectId ? subjOf(ui.editor.subjectId).name : ui.editor.subjectName) || '', type: P.EXAM_TYPES[ui.editor.exam.type]?.label.toLowerCase() }), 'Prompt copiado. Pégalo en Claude y adjunta tus apuntes y boletines');
+    case 'claude-paste': {
+      try {
+        const txt = await navigator.clipboard.readText();
+        if (!txt.trim()) { toast('El portapapeles está vacío: copia antes la respuesta de Claude'); return; }
+        ui.editor.paste = txt; return parseIntoEditor();
+      } catch (e) { toast('No puedo leer el portapapeles: pega la respuesta en el recuadro y pulsa «Convertir en temas»'); return; }
     }
     case 'timer-open': return timerSheet();
     case 'timer-back': S.resumeTimer(state); await S.save(state); return timerSheet();
@@ -1350,6 +1756,7 @@ async function onClick(ev) {
       const tm = state.timer; S.pauseTimer(state); await S.save(state);
       const mins = S.timerStudyMinutes(tm);
       if (tm.task) return finishSheet(tm.task, 'done', mins);
+      if (tm.free?.calib) return calibFinishSheet(mins);
       return freeFinishSheet(mins);
     }
     case 'free-save': {
@@ -1368,6 +1775,7 @@ async function onClick(ev) {
       const s = ui.sheet;
       if (s?.kind === 'finish') { const t = findTask(s.id) || state.timer?.task; if (t) finishSheet(t, s.status, s.minutes); }
       else if (s?.kind === 'free-finish') freeFinishSheet(s.minutes);
+      else if (s?.kind === 'calib-finish') calibFinishSheet(s.minutes);
       return;
     }
     case 't-done': {
@@ -1427,22 +1835,14 @@ async function onClick(ev) {
       const e = ui.editor.exam;
       let target;
       if (b.dataset.scope === 'exam') target = e.phases;
-      else { const t = ui.editor.topics[Number(b.dataset.i)]; if (!Array.isArray(t.phases) || !t.phases.length) t.phases = e.phases.slice(); target = t.phases; }
+      else { const t = ui.editor.topics[Number(b.dataset.i)]; if (!Array.isArray(t.phases) || !t.phases.length) t.phases = (Array.isArray(e.phases) && e.phases.length ? e.phases : P.topicPhases(t, e).all).slice(); target = t.phases; }
       const i = target.indexOf(f);
       if (i >= 0) { if (target.length === 1) { toast('Deja al menos una fase'); return; } target.splice(i, 1); } else target.push(f);
       target.sort((a, c) => P.PHASE_ORDER.indexOf(a) - P.PHASE_ORDER.indexOf(c));
       rerenderEditor(); return;
     }
     case 'phase-reset': { const t = ui.editor.topics[Number(b.dataset.i)]; delete t.phases; rerenderEditor(); return; }
-    case 'parse': {
-      const rows = P.parseTopicList(ui.editor.paste);
-      if (!rows.length) { toast('Pega una línea por tema, por ejemplo «Tema 1. Fotosíntesis — 23 págs»'); return; }
-      ui.editor.topics.push(...rows.map(r => (r.unit === 'exercises'
-        ? { name: r.name, amount: 0, exercises: r.amount, unit: 'pages', difficulty: '', importance: 'media', initialPhase: 0, initialProgress: 0 }
-        : { name: r.name, amount: r.amount, unit: 'pages', difficulty: '', importance: 'media', initialPhase: 0, initialProgress: 0 })));
-      ui.editor.paste = '';
-      rerenderEditor(); toast(`${rows.length} tema${rows.length > 1 ? 's' : ''} añadido${rows.length > 1 ? 's' : ''}: revisa las páginas y los ejercicios`); return;
-    }
+    case 'parse': return parseIntoEditor();
     case 'add-topic': ui.editor.topics.push({ name: `Tema ${ui.editor.topics.length + 1}`, amount: 0, exercises: 0, unit: 'pages', difficulty: '', importance: 'media', initialPhase: 0, initialProgress: 0 }); rerenderEditor(); return;
     case 'del-topic': ui.editor.topics.splice(Number(b.dataset.i), 1); rerenderEditor(); return;
     case 'save-exam': return saveEditor();
@@ -1534,6 +1934,12 @@ async function onChange(ev) {
     if (ui.sheet?.kind === 'free-finish') { await S.save(state); ui.rate = null; freeFinishSheet(ui.sheet.minutes); } else freeStartSheet();
     return;
   }
+  if (el.dataset.calib && ui.calib) {
+    ui.calib[el.dataset.calib] = el.value;
+    if (el.dataset.calib === 'examId') ui.calib.topicId = '';
+    if (el.dataset.calib !== 'phase') { const t = S.topicOf(state, ui.calib.topicId); const seq = t ? P.topicPhases(t, S.examOf(state, ui.calib.examId)).seq : [1, 2, 3, 5]; if (!seq.includes(Number(ui.calib.phase))) ui.calib.phase = String(seq[0] || 1); }
+    return calibStartSheet(ui.calib.subjectId);
+  }
   if (el.id === 'rApply' && ui.rate) { ui.rate.apply = el.checked; return; }
   if (el.dataset.set) { state.settings[el.dataset.set] = el.checked; return commit(null); }
   if (el.dataset.setv) { state.settings[el.dataset.setv] = el.value || '09:00'; await S.save(state); return; }
@@ -1567,6 +1973,19 @@ async function onChange(ev) {
       if (f === 'initialPhase') rerenderEditor(); else renderPreview();
     }
   }
+}
+
+function parseIntoEditor() {
+  const rows = P.parseTopicList(ui.editor.paste);
+  if (!rows.length) { toast('Pega una línea por tema, por ejemplo «Tema 1. Fotosíntesis — 23 págs»'); return; }
+  const base = { unit: 'pages', importance: 'media', initialPhase: 0, initialProgress: 0 };
+  ui.editor.topics.push(...rows.map(r => (r.unit === 'exercises'
+    ? { ...base, name: r.name, amount: 0, exercises: r.amount, difficulty: '' }
+    : { ...base, name: r.name, amount: r.amount, exercises: r.exercises || 0, difficulty: r.difficulty || '', importance: r.importance || 'media' })));
+  ui.editor.paste = '';
+  const unk = rows.filter(r => r.unknown).length;
+  rerenderEditor();
+  toast(`${rows.length} tema${rows.length > 1 ? 's' : ''} añadido${rows.length > 1 ? 's' : ''}${unk ? ` (${unk} sin número: complétalos)` : ''}. Revisa páginas, ejercicios y dificultad`);
 }
 
 function rerenderEditor() {

@@ -3,7 +3,7 @@
    Recibe los datos y la fecha «hoy» y devuelve estimaciones, viabilidad y agenda.
    Los mismos datos producen siempre la misma agenda. */
 
-export const ENGINE_VERSION = '2.0.0';
+export const ENGINE_VERSION = '3.0.0';
 
 /* ------------------------------------------------------------------ fechas */
 const MS_DAY = 86400000;
@@ -147,11 +147,27 @@ export const exerciseCount = t => Math.max(0, Number(t.exercises) || 0);
  *  Devuelve las secuenciales (en orden) y qué repasos espaciados lleva. */
 export function topicPhases(t, exam) {
   const pick = a => (Array.isArray(a) && a.length ? a : null);
-  let list = (pick(t?.phases) || pick(exam?.phases) || DEFAULT_PHASES).map(Number).filter(f => f >= 1 && f <= 6);
+  const custom = pick(t?.phases) || pick(exam?.phases);
+  let list = (custom || autoPhases(t, exam)).map(Number).filter(f => f >= 1 && f <= 6);
   const ex = exerciseCount(t || {});
   if (!(ex > 0)) list = list.filter(f => f !== 5 && f !== 6);
   const has = new Set(list);
-  return { all: PHASE_ORDER.filter(f => has.has(f)), seq: SEQ_PHASES.filter(f => has.has(f)), rev4: has.has(4), rev6: has.has(6), ex };
+  return { all: PHASE_ORDER.filter(f => has.has(f)), seq: SEQ_PHASES.filter(f => has.has(f)), rev4: has.has(4), rev6: has.has(6), ex, auto: !custom };
+}
+
+/** Fases automáticas: se deducen de lo que tiene el tema (páginas, ejercicios) y del tipo de examen.
+ *  - Solo teoría: comprensión, esquemas, memorización y repasos espaciados.
+ *  - Solo ejercicios (un boletín): resolverlos y repasarlos.
+ *  - Teoría y ejercicios: todo; en un examen de ejercicios (o mixto con poca teoría)
+ *    no se memoriza la teoría: se entiende, se resume en un formulario y se practica. */
+export function autoPhases(t, exam) {
+  const ex = exerciseCount(t || {}) > 0;
+  const th = (Number(t?.amount) || 0) > 0;
+  if (!ex) return [1, 2, 3, 4];
+  if (!th) return [5, 6];
+  const type = exam?.type || 'desarrollo';
+  if (type === 'ejercicios' || (type === 'mixto' && (exam.theoryShare ?? 0.5) < 0.35)) return [1, 2, 5, 6];
+  return [1, 2, 3, 4, 5, 6];
 }
 
 /* ------------------------------------------------------- curva del olvido */
@@ -1226,12 +1242,16 @@ export function learnSpeeds(input) {
 }
 
 /* ------------------------------------------------------- utilidades de UI */
-/** «Tema 1. Fotosíntesis — 23 págs» → filas editables. */
+/** «Tema 1. Fotosíntesis — 23 págs» → filas editables.
+ *  También entiende la tabla que devuelve Claude: «Nombre | páginas | ejercicios | dificultad».
+ *  Si el texto trae líneas con «|», el resto (explicaciones, ```) se ignora. */
 export function parseTopicList(text) {
+  const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const piped = lines.filter(l => l.includes('|') && !/^```/.test(l));
+  if (piped.length) return piped.map(parsePipeLine).filter(Boolean);
   const out = [];
-  for (const raw of String(text || '').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) continue;
+  for (const line of lines) {
+    if (/^```/.test(line)) continue;
     let amount = 0, unit = 'pages';
     const m = line.match(/(\d+(?:[.,]\d+)?)\s*(p[áa]gs?\.?|p[áa]ginas?|pp\.?|ejerc(?:icios?)?\.?|ej\.?|boletin(?:es)?)?\s*\)?\s*$/i);
     let name = line;
@@ -1245,6 +1265,32 @@ export function parseTopicList(text) {
     out.push({ name: name || line, amount, unit });
   }
   return out;
+}
+
+const DIFF_WORDS = [[/^(f[áa]cil|baja|sencill)/i, 'facil'], [/^(media|medio|normal|intermedi)/i, 'media'], [/^(dif[íi]cil|alta|compleja?|dura)/i, 'dificil']];
+const IMP_WORDS = [[/^baja/i, 'baja'], [/^media/i, 'media'], [/^alta/i, 'alta']];
+/** Número de una celda: «23», «23 págs», «12–30» (rango de páginas: 19), «?» o «-» → null. */
+function cellNumber(c) {
+  const s = String(c || '').trim();
+  const r = s.match(/^(?:p[áa]gs?\.?\s*)?(\d+)\s*[-–—a]\s*(\d+)\b/i);
+  if (r && Number(r[2]) > Number(r[1])) return Number(r[2]) - Number(r[1]) + 1;
+  const m = s.match(/\d+(?:[.,]\d+)?/);
+  return m ? Number(m[0].replace(',', '.')) : null;
+}
+function parsePipeLine(line) {
+  let cells = line.split('|').map(c => c.trim());
+  if (cells[0] === '') cells.shift();
+  if (cells.length && cells[cells.length - 1] === '') cells.pop();
+  if (!cells.length || cells.every(c => /^:?-{2,}:?$/.test(c) || c === '')) return null; // separador de tabla markdown
+  const name = cells[0].replace(/^[-•*·]\s*/, '').replace(/\*\*/g, '').trim();
+  if (!name || /^(nombre|tema|temas|t[íi]tulo)( del tema)?$/i.test(name) && cells.slice(1).every(c => !/\d/.test(c))) return null; // cabecera
+  const pages = cellNumber(cells[1]);
+  const ex = cellNumber(cells[2]);
+  const dw = (cells[3] || '').trim();
+  const iw = (cells[4] || '').trim();
+  const difficulty = (DIFF_WORDS.find(([re]) => re.test(dw)) || [])[1] || '';
+  const importance = (IMP_WORDS.find(([re]) => re.test(iw)) || [])[1] || '';
+  return { name, amount: pages || 0, unit: 'pages', exercises: ex || 0, difficulty, importance, unknown: pages == null || (cells.length > 2 && ex == null) };
 }
 
 /** Línea de tiempo de cada tema (para la vista Asignatura). */

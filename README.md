@@ -4,7 +4,30 @@ A partir de tus exámenes, temas, velocidad de estudio y disponibilidad, Academi
 
 Es una web estática (PWA): no necesita servidor ni base de datos. Se instala en el iPhone desde Safari y funciona sin conexión. **Tus datos viven solo en tu dispositivo**: el repositorio contiene el código, nunca tus exámenes ni tus sesiones.
 
-Esta es la **v2 «local primero»**: fases 1–6 del PRD (datos, motor, agenda, progreso y repasos), más fases elegibles por asignatura y tema, fechas de inicio y fin, pomodoro, calendarios de horas y curva del olvido. La sincronización con Supabase y las funciones con IA quedan para después.
+Esta es la **v3 «local primero»**: fases 1–6 del PRD (datos, motor, agenda, progreso y repasos), más fases automáticas, medición de tu ritmo por asignatura, check-in diario con técnicas de estudio adaptadas, prompts para Claude, jardín, estadísticas, pomodoro, calendarios de horas y curva del olvido. La sincronización con Supabase queda para después. La app no llama a ninguna IA: prepara los prompts para que los pegues tú en Claude con tus apuntes.
+
+## Novedades de la v3
+
+| Novedad | Cómo funciona |
+|---|---|
+| **Fases automáticas** | Por defecto solo indicas páginas y ejercicios de cada tema. Solo teoría → comprensión, esquemas, memorización y repasos. Teoría + ejercicios → todo (en examen de ejercicios, o mixto con menos de un 35 % de teoría, sin memorizar). Solo ejercicios (boletín) → resolverlos y repasarlos. «Personalizar fases» sigue disponible. Al actualizar, los exámenes que tenían las fases de serie de la v2 pasan a automáticas. |
+| **Calcular cuánto tardo** | Por asignatura: un cronómetro de al menos 30 min de estudio normal; al pararlo indicas cuánto avanzaste, de qué parte y qué tal te resultó. La celda medida queda «calculada» y el resto de fases y dificultades de esa unidad se estiman como `referencia × r`, con r = medido ÷ referencia (media geométrica ponderada por minutos si hay varias mediciones, acotada entre ⅓ y 3). No pisa lo que pusiste a mano ni lo aprendido. Muestra las horas antes y después, y se puede deshacer o volver a «valores estándar». |
+| **Por qué por tiempo y no por páginas** | Un bloque fijo de tiempo es comparable entre asignaturas, incluye el arranque y las pausas cortas que también tendrás en la agenda, y no empuja a correr para «acabar las 5 páginas». Con menos de 20 min avisa de que la medida es poco fiable. |
+| **Check-in diario** | «¿Cómo estás hoy?»: ganas y concentración (1–5). Día flojo → versión suave (recuerdo activo de 20 min, test con Claude, pomodoros de 15/5) y botón «Aligerar hoy (−40 %)», que reparte lo que no hagas. Día con energía → empieza por lo más difícil y ejercicios tipo examen. |
+| **Técnica por tarea** | Cada tarea trae una técnica (💡) según su fase, tu ánimo, tu entendimiento del tema y su dificultad, con su nivel de evidencia, la fuente y un prompt para Claude listo para copiar (test de 15 preguntas, mapa conceptual guiado, flashcards, Feynman, explicación a fondo, ejercicio modelo, ejercicios tipo examen). |
+| **Día de comprensión profunda** | Si un tema tiene entendimiento medio ≤ 2/5 en sus últimas sesiones, Hoy propone dedicar un bloque solo a entenderlo (técnica Feynman + Claude), con botón para empezar 45 min. |
+| **Lista de temas con Claude** | En el editor: «Copiar prompt para Claude» → lo pegas en Claude con tus apuntes y boletines → «Pegar respuesta». Entiende líneas `Nombre \| páginas \| ejercicios \| dificultad`, tablas markdown, rangos de páginas (12–30 = 19) y «?» para lo que Claude no vea. |
+| **Jardín** | Cada examen es una planta (girasol, cactus, árbol, tulipán, helecho o lavanda, fija por examen). Crece con la fracción de horas hechas, se mustia tras 4 días sin estudiar esa asignatura y se «riega» estudiando. Los archivados pasan al invernadero. |
+| **Estadísticas** | Progreso → Estadísticas por semana, mes, año o todo: horas (comparadas con el mismo tramo del periodo anterior), días, sesiones, media por sesión, horas por asignatura y por tipo de actividad, por día de la semana, cumplimiento de la agenda y entendimiento medio. |
+| **Frase y reto del día** | Una frase distinta cada día y un reto según lo que tienes en la agenda («Hoy haz dos ejercicios tipo examen sin mirar la solución. ¡Siéntete lista!»). |
+
+### Sobre las técnicas de estudio (qué está probado y qué no)
+
+- **Evidencia alta**: test de práctica / recuerdo activo y práctica distribuida (Dunlosky et al., 2013, *Psychological Science in the Public Interest*, 14(1); Roediger y Karpicke, 2006; Cepeda et al., 2006). Las flashcards son una forma de las dos.
+- **Evidencia moderada**: autoexplicación (Chi et al., 1994), preguntas «¿por qué?» y práctica intercalada (Dunlosky et al., 2013; Rohrer y Taylor, 2007), mapas conceptuales (Nesbit y Adesope, 2006; rinden más hechos de memoria: Karpicke y Blunt, 2011) y ejemplos resueltos (Sweller y Cooper, 1985).
+- **No se sugieren** releer y subrayar como técnica principal: Dunlosky et al. (2013) les dan utilidad baja.
+- **Criterio de la app, no evidencia**: las reglas que eligen técnica según tu ánimo (p. ej. bloques cortos y recuerdo activo en un día flojo), el −40 % de «Aligerar hoy», el umbral ≤ 2/5 de comprensión profunda y la extrapolación proporcional de la calibración. Son razonables, pero no están validadas: tómalas como sugerencias.
+- El pomodoro es una herramienta de organización; no hay evidencia sólida de que su duración concreta (25/5) sea mejor que otras.
 
 ## Novedades de la v2
 
@@ -64,11 +87,13 @@ Usa la forma de potencia del algoritmo FSRS v4, R(t) = 1 / (1 + t / 9S), donde S
 |---|---|
 | `js/planner.js` | **Motor**: funciones puras y deterministas (`estimateExam`, `checkFeasibility`, `schedule`, `plan`, `alternatives`, `learnSpeeds`). No usa red, reloj ni almacenamiento. |
 | `js/store.js` | Datos: IndexedDB con copia en localStorage, y las acciones (completar, mover, fijar, día libre…) |
+| `js/coach.js` | Entrenadora: técnicas con su evidencia, sugerencia por tarea y ánimo, prompts para Claude, frases y retos |
+| `js/garden.js` | Plantas del jardín (SVG generado) |
 | `js/app.js` | Interfaz |
 | `index.html`, `styles.css` | Estructura y diseño mobile-first con áreas seguras (isla dinámica, barra inferior), modo claro y oscuro |
 | `sw.js`, `manifest.webmanifest` | Funcionamiento sin conexión e instalación |
 | `icons/`, `splash/` | Iconos y pantallas de carga, generados con `npm run icons` |
-| `tests/` | Pruebas del motor |
+| `tests/` | Pruebas del motor y de la v3 (fases automáticas, lista de Claude, calibración, migración, estadísticas, entrenadora, jardín) |
 | `tools/make-icons.mjs` | Genera iconos y pantallas de carga |
 
 ## Pruebas

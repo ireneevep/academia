@@ -3,9 +3,9 @@
 import * as P from './planner.js';
 
 const DB = 'academia', STORE = 'kv', KEY = 'state', LS = 'academia-state';
-export const SCHEMA = 2;
+export const SCHEMA = 3;
 
-export const SUBJECT_COLORS = ['#ff8a5b', '#4fae9b', '#7a8cf0', '#e2709f', '#9b7ff0', '#e6a019', '#5aaa5f', '#45a6d1', '#a09a8c'];
+export const SUBJECT_COLORS = ['#ff8a5b', '#26a98d', '#7a8cf0', '#e2709f', '#9b7ff0', '#e6a019', '#5aaa5f', '#45a6d1', '#a09a8c'];
 
 export function todayISO(now = new Date()) {
   const y = now.getFullYear(), m = String(now.getMonth() + 1).padStart(2, '0'), d = String(now.getDate()).padStart(2, '0');
@@ -37,7 +37,10 @@ export function emptyState() {
     timer: null,
     plan: null,
     lastOpen: null,
-    dismissed: []
+    dismissed: [],
+    checkins: {},        // fecha → { energy 1–5, focus 1–5 }
+    challenges: {},      // fecha → true (reto del día hecho)
+    calibrations: []     // mediciones «Calcular cuánto tardo»
   };
 }
 
@@ -92,8 +95,12 @@ export function migrate(data) {
   if (!Array.isArray(s.settings.heat) || s.settings.heat.length !== 3) s.settings.heat = DEFAULT_APP_SETTINGS.heat.slice();
   s.availability = { ...base.availability, ...(data.availability || {}) };
   s.availability.overrides = s.availability.overrides || {};
-  for (const k of ['subjects', 'exams', 'topics', 'speeds', 'assessments', 'sessions', 'pinned', 'log', 'dismissed']) if (!Array.isArray(s[k])) s[k] = [];
-  for (const k of ['progress', 'examProgress']) if (!s[k] || typeof s[k] !== 'object') s[k] = {};
+  for (const k of ['subjects', 'exams', 'topics', 'speeds', 'assessments', 'sessions', 'pinned', 'log', 'dismissed', 'calibrations']) if (!Array.isArray(s[k])) s[k] = [];
+  for (const k of ['progress', 'examProgress', 'checkins', 'challenges']) if (!s[k] || typeof s[k] !== 'object') s[k] = {};
+  // v3: las fases son automáticas por defecto. Las de la v2 que eran las de serie pasan a automáticas.
+  if ((Number(data.schema) || 0) < 3) {
+    for (const e of s.exams) if (Array.isArray(e.phases) && e.phases.map(Number).join() === '1,2,3,4') delete e.phases;
+  }
   s.schema = SCHEMA;
   return s;
 }
@@ -313,6 +320,7 @@ export function undoLast(s, logId) {
     else if (l.kind === 'sim') { const ep = s.examProgress[l.examId]; if (ep) ep.simsDone = Math.max(0, (ep.simsDone || 0) - 1); if (l.score != null) s.assessments = s.assessments.filter(a => !(a.examId === l.examId && a.date === l.date && a.kind === 'simulacro')); }
     else if (l.kind === 'errors') { const ep = s.examProgress[l.examId]; if (ep) ep.errorsDone = Math.max(0, (ep.errorsDone || 0) - 1); }
     if (l.assessmentId) s.assessments = s.assessments.filter(a => a.id !== l.assessmentId);
+    if (l.calibrationId) undoCalibration(s, l.calibrationId);
     if (l.difficultyChanged) { const t = topicOf(s, l.topicId); if (t) t.difficulty = l.prevDifficulty; }
   }
   s.log.pop();
@@ -331,8 +339,8 @@ export function pinTask(s, task, date, minutes) {
 export function unpinTask(s, taskId) { s.pinned = s.pinned.filter(p => p.id !== taskId); }
 
 /** mode: 'stopwatch' | 'pomodoro'. Con task, la sesión es de una tarea de la agenda; con free, libre. */
-export function startTimer(s, task, { mode = 'stopwatch', free = null } = {}) {
-  s.timer = { task: task ? { ...task } : null, free, mode, pomo: { ...s.settings.pomo }, startedAt: Date.now(), accumulated: 0, running: true };
+export function startTimer(s, task, { mode = 'stopwatch', free = null, pomo = null } = {}) {
+  s.timer = { task: task ? { ...task } : null, free, mode, pomo: { ...s.settings.pomo, ...(pomo || {}) }, startedAt: Date.now(), accumulated: 0, running: true };
 }
 /** Estado del pomodoro: bloque actual, tiempo que le queda y minutos de estudio (sin descansos). */
 export function pomoInfo(t, now = Date.now()) {
@@ -447,4 +455,148 @@ export function examSummary(s, examId) {
     const k = x.phase; byPhase[k] = byPhase[k] || { units: 0, minutes: 0 }; byPhase[k].units += x.units; byPhase[k].minutes += x.minutes;
   }
   return { minutes, byPhase, count: logs.length };
+}
+
+/* ------------------------------------------------- calcular cuánto tardo */
+const round1 = x => Math.round(x * 10) / 10;
+/** Velocidad de referencia de una celda (las generales o, si no hay, las de serie). */
+function globalRef(s, unit, phase, difficulty) {
+  return P.speedFor({ speeds: s.speeds.filter(x => !x.subjectId) }, null, unit, phase, difficulty).value;
+}
+const UNIT_PHASES = { pages: [1, 2, 3, 4], exercises: [5, 6, 1, 2, 3, 4] };
+
+/** Una medición de 30 min (o más): unidades hechas en ese tiempo, en una fase y con la dificultad que notaste.
+ *  - La celda medida pasa a ser «calculada» (media de tus mediciones de esa celda, ponderada por minutos).
+ *  - Las demás fases y dificultades de la misma unidad se estiman con tu ritmo relativo:
+ *    referencia × r, con r = media geométrica (ponderada por minutos) de medido ÷ referencia, acotada a [0,33; 3].
+ *  - Nunca pisa lo que pusiste a mano ni lo aprendido de tus sesiones. */
+export function calibrate(s, { subjectId, phase, unit, difficulty = 'media', units, minutes, date, logId = null }) {
+  phase = Number(phase) || 1;
+  const u = phase >= 5 || unit === 'exercises' ? 'exercises' : 'pages';
+  const v = Number(units) / (Number(minutes) / 60);
+  if (!(v > 0) || !subjectId) return null;
+  const ref = globalRef(s, u, phase, difficulty);
+  const prev = s.speeds.filter(x => x.subjectId === subjectId).map(x => ({ ...x }));
+  const cal = { id: uid('c'), subjectId, date, unit: u, phase, difficulty, units: Number(units), minutes: Number(minutes), speed: v, ratio: v / ref, prev, logId };
+  s.calibrations.push(cal);
+  applyCalibrations(s, subjectId, u);
+  return { ...cal, ratioAll: subjectRatio(s, subjectId, u) };
+}
+
+export function subjectRatio(s, subjectId, unit) {
+  const list = s.calibrations.filter(c => c.subjectId === subjectId && c.unit === unit);
+  const W = list.reduce((t, c) => t + c.minutes, 0);
+  if (!W) return null;
+  const r = Math.exp(list.reduce((t, c) => t + c.minutes * Math.log(c.ratio), 0) / W);
+  return Math.min(3, Math.max(0.33, r));
+}
+
+function applyCalibrations(s, subjectId, unit) {
+  const list = s.calibrations.filter(c => c.subjectId === subjectId && c.unit === unit);
+  const r = subjectRatio(s, subjectId, unit);
+  for (const f of UNIT_PHASES[unit]) for (const d of P.DIFFS) {
+    const cur = s.speeds.find(x => x.subjectId === subjectId && x.unit === unit && Number(x.phase) === f && x.difficulty === d);
+    if (cur && (cur.source === 'manual' || cur.source === 'learned' || !cur.source)) continue;
+    const cell = list.filter(c => c.phase === f && c.difficulty === d);
+    if (cell.length) {
+      const W = cell.reduce((t, c) => t + c.minutes, 0);
+      setSpeed(s, { subjectId, unit, phase: f, difficulty: d, value: round1(cell.reduce((t, c) => t + c.units, 0) / (W / 60)), source: 'calibrated' });
+    } else if (r) {
+      setSpeed(s, { subjectId, unit, phase: f, difficulty: d, value: round1(globalRef(s, unit, f, d) * r), source: 'estimated' });
+    }
+  }
+}
+
+/** Deshace una medición: vuelve a las velocidades que tenía la asignatura antes. */
+export function undoCalibration(s, calId) {
+  const c = s.calibrations.find(x => x.id === calId); if (!c) return false;
+  s.speeds = s.speeds.filter(x => x.subjectId !== c.subjectId).concat(c.prev);
+  s.calibrations = s.calibrations.filter(x => x.id !== calId);
+  return true;
+}
+
+/** «Usar valores estándar»: la asignatura vuelve a las velocidades generales. */
+export function resetSubjectSpeeds(s, subjectId) {
+  s.speeds = s.speeds.filter(x => x.subjectId !== subjectId);
+  s.calibrations = s.calibrations.filter(x => x.subjectId !== subjectId);
+}
+
+/** ¿Sabe ya la app algo de tu ritmo en esta asignatura? */
+export function speedKnowledge(s, subjectId) {
+  const own = s.speeds.filter(x => x.subjectId === subjectId);
+  const cals = s.calibrations.filter(x => x.subjectId === subjectId);
+  const sessions = s.sessions.filter(x => x.subjectId === subjectId);
+  const hours = sessions.reduce((t, x) => t + x.minutes, 0) / 60;
+  return { own: own.length, calibrated: cals.length, hours, known: own.length > 0 || cals.length > 0 || hours >= 2 };
+}
+
+/* ----------------------------------------------------------- check-in */
+export function setCheckin(s, date, { energy, focus }) {
+  s.checkins[date] = { energy: Number(energy) || null, focus: Number(focus) || null, at: new Date().toISOString() };
+}
+
+/** Aligera el día: deja las horas en el 60 % (redondeado a media hora). */
+export function lightenDay(s, date, hours, note = 'Día suave') {
+  const h = Math.max(0, Math.round(hours * 0.6 * 2) / 2);
+  const prev = s.availability.overrides[date] ? { ...s.availability.overrides[date] } : null;
+  s.availability.overrides[date] = { hours: h, note, lighten: true, prev };
+  return h;
+}
+export function undoLighten(s, date) {
+  const o = s.availability.overrides[date];
+  if (!o?.lighten) return;
+  if (o.prev) s.availability.overrides[date] = o.prev; else delete s.availability.overrides[date];
+}
+
+/* --------------------------------------------------------- estadísticas */
+/** Entendimiento medio de un tema en sus últimas sesiones valoradas. */
+export function topicUnderstanding(s, topicId, n = 3) {
+  const l = s.log.filter(x => x.topicId === topicId && x.understanding).slice(-n);
+  return l.length ? { avg: l.reduce((t, x) => t + x.understanding, 0) / l.length, n: l.length, last: l[l.length - 1].date } : null;
+}
+
+/** Último día que se estudió algo de un examen (o null). */
+export function lastStudy(s, examId) {
+  let d = null;
+  for (const l of s.log) if (l.examId === examId && l.status !== 'skipped' && l.minutes > 0 && (!d || l.date > d)) d = l.date;
+  return d;
+}
+
+const ACT_OF = l => {
+  if (l.kind === 'phase' || (l.kind === 'free' && P.SEQ_PHASES.includes(l.phase))) return 'p' + l.phase;
+  if (l.kind === 'review' || (l.kind === 'free' && (l.phase === 4 || l.phase === 6))) return 'rev';
+  if (l.kind === 'free') return 'free';
+  return l.kind; // directed, sim, errors
+};
+
+/** Resumen del registro entre dos fechas (incluidas). */
+export function statsFor(s, from, to) {
+  const logs = s.log.filter(l => l.date >= from && l.date <= to);
+  const done = logs.filter(l => l.status !== 'skipped' && (l.minutes || 0) > 0);
+  const total = done.reduce((t, l) => t + l.minutes, 0);
+  const bySubject = new Map(), byAct = new Map(), byWeekday = Array(7).fill(0), days = new Set();
+  const und = new Map();
+  for (const l of done) {
+    const k = l.subjectId || examOf(s, l.examId)?.subjectId || '';
+    bySubject.set(k, (bySubject.get(k) || 0) + l.minutes);
+    const a = ACT_OF(l);
+    byAct.set(a, (byAct.get(a) || 0) + l.minutes);
+    byWeekday[P.weekday(P.toDay(l.date))] += l.minutes;
+    days.add(l.date);
+    if (l.understanding) { const u = und.get(k) || { s: 0, n: 0 }; u.s += l.understanding; u.n++; und.set(k, u); }
+  }
+  const planned = logs.filter(l => l.taskId);
+  return {
+    total, sessions: done.length, days: days.size, avgSession: done.length ? total / done.length : 0,
+    bySubject: [...bySubject.entries()].map(([subjectId, minutes]) => ({ subjectId, minutes, understanding: und.get(subjectId) ? und.get(subjectId).s / und.get(subjectId).n : null })).sort((a, b) => b.minutes - a.minutes),
+    byAct: [...byAct.entries()].map(([k, minutes]) => ({ k, minutes })).sort((a, b) => b.minutes - a.minutes),
+    byWeekday,
+    status: {
+      done: planned.filter(l => l.status === 'done').length,
+      partial: planned.filter(l => l.status === 'partial').length,
+      skipped: planned.filter(l => l.status === 'skipped').length,
+      free: logs.filter(l => l.kind === 'free').length
+    },
+    understanding: (() => { const l = done.filter(x => x.understanding); return l.length ? l.reduce((t, x) => t + x.understanding, 0) / l.length : null; })()
+  };
 }
