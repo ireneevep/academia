@@ -20,6 +20,58 @@ Es una web estática (PWA) sin servidor ni base de datos. Se instala en el iPhon
 3. **Hoy.** Muestra los repasos que tocan, primero los atrasados, cada uno con su recuerdo estimado. Al repasar, intenta recordar antes de mirar los apuntes y valora con sinceridad.
 4. **Calendario.** Indica cuántos repasos tocan cada día, cuáles hiciste y cuándo son los exámenes. De cada tema solo se ve el **próximo** repaso, porque el siguiente depende de cómo te vaya en ese.
 
+## Tu forma de estudiar (v4.1)
+
+### Perfil de estudiante
+La primera vez que abres la app te pregunta tres cosas:
+- a qué velocidad aprendes;
+- si necesitas muchos o pocos repasos;
+- si te gusta estudiar por vueltas.
+
+También te pregunta qué actividades te gusta hacer. Con eso ajusta dos cosas:
+
+| Respuesta | Qué cambia |
+|---|---|
+| Velocidad: despacio / normal / rápido | La estabilidad inicial de un tema (×0,8 / ×1 / ×1,25). Con despacio, los primeros repasos llegan antes. |
+| Repasos: pocos / normal / muchos | El recuerdo objetivo: 80 / 85 / 90 %. Si lo subes, hay más repasos. |
+
+Lo que dices de ti mismo es solo un **punto de partida**. Después mandan tus valoraciones, que corrigen la curva de cada tema. Puedes cambiar el perfil en Ajustes → «Perfil de estudiante».
+
+### Combinación recomendada
+Según lo que te gusta y el tipo de asignatura (teórica, práctica o mixta), la app propone una secuencia. Por ejemplo: lectura → esquemas → flashcards → repasar. Cada actividad lleva la etiqueta de cuánta evidencia la respalda:
+
+- **Alta:** autoevaluarse (tests, flashcards, recitar o ejercicios) y repasar de forma espaciada. Fuente: Dunlosky et al., 2013.
+- **Moderada:** explicarlo en voz alta y los mapas conceptuales. Fuentes: Dunlosky et al., 2013, y Nesbit y Adesope, 2006.
+- **Baja:** subrayar, releer y resumir. Fuente: Dunlosky et al., 2013.
+- **Sin estudios directos:** los esquemas.
+
+Por eso la combinación **siempre incluye un paso de recordar sin mirar**, aunque no lo marques. Es una regla de la app, basada en esa revisión, no un resultado medido en ti.
+
+### Vueltas y métodos
+Al crear o editar una asignatura eliges cómo la vas a estudiar:
+- **Por vueltas:** una pasada por todos los temas, luego la siguiente.
+- **Tema a tema.**
+- **Libre.**
+
+También decides qué es una vuelta en esa asignatura. Puedes renombrar los pasos, cambiar su orden, borrarlos o añadir otros, por ejemplo: leer, esquematizar, hacer ejercicios, repasar ejercicios.
+
+### Progreso del examen y boletines
+La subpestaña **Progreso** de cada asignatura tiene:
+- una tabla de temas × pasos que marcas con un toque (por ejemplo: tema 1, lectura y esquemas; tema 2, solo lectura);
+- el siguiente paso que toca;
+- tus **boletines**, con su número de ejercicios y un contador ±.
+
+Marcar un paso no mueve la curva del olvido. La curva empieza cuando registras la sesión y la valoras. Al registrar estudio también puedes decir qué pasos hiciste.
+
+### Prioridades con Claude
+En Temas → «Prioridades de temas y apartados con Claude» copias un prompt. Lo pegas en Claude junto con tus apuntes y exámenes de otros años. Claude devuelve, en un formato fijo, la importancia de cada tema y de cada apartado (alta, media o baja) y el motivo. Lo pegas de vuelta en la app, revisas el resultado y lo aplicas.
+
+Cómo afecta a los repasos:
+- **Alta:** recuerdo objetivo +4 puntos, así que los repasos llegan antes. Cerca del examen, sus repasos se colocan los más próximos a la fecha. En el repaso aparece «★ Céntrate en» con sus apartados prioritarios.
+- **Baja:** −5 puntos. **Se sigue repasando**, solo algo menos.
+
+Ten en cuenta que es **la opinión de Claude** con lo que le diste. Puede leer mal un archivo o equivocarse con la frecuencia en los exámenes. Revísalo y cámbialo en cada tema si no te cuadra.
+
 ## Pestañas
 
 | Pestaña | Qué hay |
@@ -82,6 +134,12 @@ Al abrir la v4, la app hace lo siguiente:
 - Convierte las sesiones de cada tema en eventos de la curva. Para la valoración usa «cómo te resultó» si lo apuntaste, o la comprensión 1–5; si no había nada, cuenta como «Normal».
 - Mantiene en el calendario de horas el tiempo de las sesiones sin tema.
 - Descarta las tareas saltadas, el plan diario, las velocidades y la disponibilidad.
+
+Al pasar de la v4 a la v4.1:
+
+- La app te pide el perfil al abrirla.
+- Las asignaturas sin pasos marcados reciben la combinación recomendada, que puedes cambiar.
+- Tus temas y repasos no cambian.
 
 En Ajustes → «Empezar de cero» puedes borrarlo todo menos los cromos.
 

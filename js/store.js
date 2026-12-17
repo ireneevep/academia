@@ -3,9 +3,11 @@
    su valoración) es la única fuente de verdad; los repasos se recalculan a partir de él. */
 import * as SR from './srs.js';
 import { emptyRewards, normalizeRewards } from './rewards.js';
+import * as St from './study.js';
 
 const DB = 'academia', STORE = 'kv', KEY = 'state', LS = 'academia-state', LEGACY = 'academia-v3-copia';
-export const SCHEMA = 5;
+export const SCHEMA = 6;
+const V4 = 5; // primera versión de datos de la repetición espaciada
 
 export const SUBJECT_COLORS = ['#ff7a59', '#20a98a', '#6e83f5', '#e2659b', '#9a72f0', '#e8a317', '#4fae5a', '#3aa2d6', '#8e8a80'];
 
@@ -33,6 +35,7 @@ export function emptyState() {
     timer: null,
     lastOpen: null,
     notice: null,         // avisos ya vistos
+    profile: St.emptyProfile(),
     grades: {},           // asignatura → { target, components, items } (notas)
     rewards: emptyRewards()
   };
@@ -64,7 +67,7 @@ export async function load() {
   }
   if (!data) { try { data = JSON.parse(localStorage.getItem(LS) || 'null'); } catch (e) {} }
   // antes de convertir una versión anterior, se guarda una copia tal cual (por si acaso)
-  if (data && (Number(data.schema) || 0) < SCHEMA) { try { localStorage.setItem(LEGACY, JSON.stringify({ ...data, plan: null })); } catch (e) {} }
+  if (data && (Number(data.schema) || 0) < V4 && !hasLegacyCopy()) { try { localStorage.setItem(LEGACY, JSON.stringify({ ...data, plan: null })); } catch (e) {} }
   return migrate(data);
 }
 
@@ -105,6 +108,16 @@ function legacyLog(l, examSubject) {
   return { id: l.id || uid('l'), date: l.date, at: Number(l.at) || 0, minutes, subjectId, topicId: kind === 'session' ? null : l.topicId, kind, rating, legacy: true };
 }
 
+function normSubject(x) {
+  return {
+    id: x.id, name: String(x.name || 'Asignatura'), color: x.color || SUBJECT_COLORS[0],
+    kind: St.KINDS.some(([k]) => k === x.kind) ? x.kind : 'teorica',
+    method: St.METHODS.some(([k]) => k === x.method) ? x.method : 'vueltas',
+    passes: Array.isArray(x.passes) ? x.passes.filter(v => v && v.id && v.name).map(v => ({ id: v.id, name: String(v.name).slice(0, 40), k: v.k || null })) : [],
+    sheets: Array.isArray(x.sheets) ? x.sheets.filter(v => v && v.id).map(v => ({ id: v.id, name: String(v.name || 'Boletín').slice(0, 60), total: Math.max(0, Math.round(Number(v.total) || 0)), done: Math.max(0, Math.round(Number(v.done) || 0)), topicId: v.topicId || null })) : []
+  };
+}
+
 export function migrate(data) {
   const base = emptyState();
   if (!data || typeof data !== 'object') return base;
@@ -113,18 +126,20 @@ export function migrate(data) {
   s.createdAt = data.createdAt || base.createdAt;
   s.onboarded = !!data.onboarded;
   s.lastOpen = data.lastOpen || null;
-  s.notice = old >= SCHEMA ? data.notice || null : null;
+  s.notice = old >= V4 ? data.notice || null : null;
+  s.profile = St.normalizeProfile(data.profile);
   const st = data.settings || {};
   s.settings = {
     srs: SR.normalizeSrs(st.srs || {}),
-    heat: Array.isArray(st.heat) && st.heat.length === 3 && old >= SCHEMA ? st.heat.map(Number) : base.settings.heat.slice(),
+    heat: Array.isArray(st.heat) && st.heat.length === 3 && old >= V4 ? st.heat.map(Number) : base.settings.heat.slice(),
     pomo: { ...DEFAULT_APP_SETTINGS.pomo, ...(st.pomo || {}) }
   };
-  s.subjects = Array.isArray(data.subjects) ? data.subjects.filter(x => x && x.id).map(x => ({ id: x.id, name: String(x.name || 'Asignatura'), color: x.color || SUBJECT_COLORS[0] })) : [];
+  s.subjects = Array.isArray(data.subjects) ? data.subjects.filter(x => x && x.id).map(normSubject) : [];
   s.exams = Array.isArray(data.exams) ? data.exams.filter(e => e && e.id && e.date).map(e => ({
     id: e.id, subjectId: e.subjectId, date: e.date, time: e.time || '', name: e.name || '',
     target: e.target != null ? Number(e.target) : null, reward: e.reward || '', result: e.result || null, status: e.status === 'archived' ? 'archived' : 'active'
   })) : [];
+  for (const x of s.subjects) if (!x.passes.length && old < SCHEMA) x.passes = St.defaultPasses(s.profile, x.kind, uid);
   const examSubject = new Map(s.exams.map(e => [e.id, e.subjectId]));
   // temas: en la v3 colgaban de un examen; ahora, de la asignatura
   s.topics = (Array.isArray(data.topics) ? data.topics : []).map((t, i) => {
@@ -135,17 +150,20 @@ export function migrate(data) {
       difficulty: SR.DIFFS.includes(t.difficulty) ? t.difficulty : 'media',
       position: Number.isFinite(Number(t.position)) ? Number(t.position) : i,
       createdAt: t.createdAt || s.createdAt.slice(0, 10), note: t.note || '',
-      manualDue: t.manualDue && t.manualDue.date ? t.manualDue : null, archived: !!t.archived
+      manualDue: t.manualDue && t.manualDue.date ? t.manualDue : null, archived: !!t.archived,
+      importance: St.IMPORTANCE.includes(t.importance) ? t.importance : null, why: String(t.why || ''),
+      subs: Array.isArray(t.subs) ? t.subs.filter(x => x && x.name).map(x => ({ id: x.id || uid('a'), name: String(x.name).slice(0, 120), importance: St.IMPORTANCE.includes(x.importance) ? x.importance : 'media' })) : [],
+      passes: t.passes && typeof t.passes === 'object' ? { ...t.passes } : {}
     };
   }).filter(Boolean);
   const subjectIds = new Set(s.subjects.map(x => x.id));
   for (const t of s.topics) if (!subjectIds.has(t.subjectId)) t.subjectId = s.subjects[0]?.id || t.subjectId;
   const topicIds = new Set(s.topics.map(t => t.id));
   const log = Array.isArray(data.log) ? data.log : [];
-  s.log = old >= SCHEMA
+  s.log = old >= V4
     ? log.filter(l => l && l.date).map(l => ({ ...l, topicId: topicIds.has(l.topicId) ? l.topicId : null, kind: topicIds.has(l.topicId) ? l.kind : 'session', rating: topicIds.has(l.topicId) ? l.rating : null }))
     : log.map(l => legacyLog(l, examSubject)).filter(Boolean).map(l => (topicIds.has(l.topicId) ? l : { ...l, topicId: null, kind: 'session', rating: null })).filter(l => l.kind !== 'session' || l.minutes > 0);
-  s.timer = old >= SCHEMA && data.timer && data.timer.startedAt ? data.timer : null;
+  s.timer = old >= V4 && data.timer && data.timer.startedAt ? data.timer : null;
   s.grades = data.grades && typeof data.grades === 'object' ? data.grades : {};
   s.rewards = normalizeRewards(data.rewards && typeof data.rewards === 'object' ? data.rewards : null);
   s.schema = SCHEMA;
@@ -187,13 +205,68 @@ export function scheduleOf(s, today) {
 }
 
 /* ------------------------------------------------------------- asignaturas */
-export function saveSubject(s, { id, name, color }) {
+export function saveSubject(s, { id, name, color, kind, method, passes }) {
   const x = id && subjectOf(s, id);
-  if (x) { x.name = name ?? x.name; x.color = color ?? x.color; return x; }
-  const n = { id: uid('s'), name: String(name || 'Asignatura').slice(0, 60), color: color || nextColor(s) };
+  if (x) {
+    x.name = name ?? x.name; x.color = color ?? x.color; x.kind = kind ?? x.kind; x.method = method ?? x.method;
+    if (passes) {
+      const keep = new Set(passes.map(v => v.id));
+      x.passes = passes;
+      for (const t of s.topics) if (t.subjectId === x.id) for (const k of Object.keys(t.passes || {})) if (!keep.has(k)) delete t.passes[k];
+    }
+    return x;
+  }
+  const k = kind || 'teorica';
+  const n = normSubject({ id: uid('s'), name: String(name || 'Asignatura').slice(0, 60), color: color || nextColor(s), kind: k,
+    method: method || (s.profile?.vueltas === 'no' ? 'temas' : 'vueltas'), passes: passes || St.defaultPasses(s.profile, k, uid) });
   s.subjects.push(n);
   return n;
 }
+
+/* ------------------------------------------------- perfil, vueltas y boletines */
+/** Guarda el perfil y lo traslada a los ajustes de repaso (se pueden seguir cambiando a mano). */
+export function applyProfile(s, profile, { refreshPasses = true } = {}) {
+  s.profile = { ...St.normalizeProfile(profile), done: true };
+  // asignaturas en las que aún no has marcado ningún paso: se les pone la combinación recomendada
+  if (refreshPasses) for (const sj of s.subjects) {
+    const started = s.topics.some(t => t.subjectId === sj.id && Object.keys(t.passes || {}).length);
+    if (!started) sj.passes = St.defaultPasses(s.profile, sj.kind, uid);
+  }
+  s.settings.srs = SR.normalizeSrs({ ...s.settings.srs, target: St.PROFILE_TARGET[s.profile.reviews], pace: St.PROFILE_PACE[s.profile.speed] });
+}
+/** Marca o desmarca un paso (vuelta) de un tema. */
+export function togglePass(s, topicId, passId, date) {
+  const t = topicOf(s, topicId); if (!t) return false;
+  t.passes = t.passes || {};
+  if (t.passes[passId]) { delete t.passes[passId]; return false; }
+  t.passes[passId] = date; return true;
+}
+export function saveSheet(s, subjectId, sheet) {
+  const sj = subjectOf(s, subjectId); if (!sj) return null;
+  const clean = { name: String(sheet.name || 'Boletín').slice(0, 60), total: Math.max(0, Math.round(Number(sheet.total) || 0)), topicId: sheet.topicId || null };
+  const x = sheet.id && sj.sheets.find(v => v.id === sheet.id);
+  if (x) { Object.assign(x, clean); x.done = Math.min(x.done, x.total); return x; }
+  const n = { id: uid('b'), ...clean, done: 0 };
+  sj.sheets.push(n); return n;
+}
+export function bumpSheet(s, subjectId, id, d) {
+  const x = subjectOf(s, subjectId)?.sheets.find(v => v.id === id); if (!x) return;
+  x.done = Math.max(0, Math.min(x.total, x.done + d));
+}
+export function deleteSheet(s, subjectId, id) { const sj = subjectOf(s, subjectId); if (sj) sj.sheets = sj.sheets.filter(v => v.id !== id); }
+/** Aplica las prioridades (ya emparejadas con matchPriorities). Los temas que no existan se crean. */
+export function applyPriorities(s, subjectId, matched, today, { replaceSubs = true } = {}) {
+  let updated = 0, created = 0;
+  for (const m of matched) {
+    let t = m.topic;
+    if (!t) { [t] = addTopics(s, subjectId, [{ name: m.name, difficulty: 'media' }], today); created++; } else updated++;
+    if (m.importance) t.importance = m.importance;
+    t.why = m.why || t.why || '';
+    if (m.subs.length && (replaceSubs || !t.subs.length)) t.subs = m.subs.map(x => ({ id: uid('a'), name: x.name, importance: x.importance }));
+  }
+  return { updated, created };
+}
+
 export function deleteSubject(s, id) {
   const tids = new Set(s.topics.filter(t => t.subjectId === id).map(t => t.id));
   s.subjects = s.subjects.filter(x => x.id !== id);
@@ -224,7 +297,7 @@ export function parseTopicList(text, def = 'media') {
 
 export function addTopics(s, subjectId, list, today) {
   const start = s.topics.filter(t => t.subjectId === subjectId).reduce((m, t) => Math.max(m, t.position + 1), 0);
-  const made = list.map((x, i) => ({ id: uid('t'), subjectId, name: String(x.name).slice(0, 120), difficulty: SR.DIFFS.includes(x.difficulty) ? x.difficulty : 'media', position: start + i, createdAt: today, note: '', manualDue: null, archived: false }));
+  const made = list.map((x, i) => ({ id: uid('t'), subjectId, name: String(x.name).slice(0, 120), difficulty: SR.DIFFS.includes(x.difficulty) ? x.difficulty : 'media', position: start + i, createdAt: today, note: '', manualDue: null, archived: false, importance: null, why: '', subs: [], passes: {} }));
   s.topics.push(...made);
   return made;
 }
@@ -277,7 +350,7 @@ export function recordSession(s, { date, minutes = 0, subjectId = null, items = 
         id: uid('l'), date, at: at + i, minutes: each + (i === 0 ? mins - each * items.length : 0),
         subjectId: t?.subjectId || subjectId, topicId: it.topicId, kind: it.kind === 'learn' ? 'learn' : 'review', rating: Number(it.rating) || 3, sid
       });
-      if (t) t.manualDue = null;
+      if (t) { t.manualDue = null; for (const pid of it.passes || []) if ((subjectOf(s, t.subjectId)?.passes || []).some(v => v.id === pid)) t.passes[pid] = t.passes[pid] || date; }
     });
   }
   s.log.push(...made);

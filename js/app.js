@@ -6,8 +6,9 @@ import * as C from './coach.js';
 import * as G from './garden.js';
 import * as Gr from './grades.js';
 import * as R from './rewards.js';
+import * as St from './study.js';
 
-const VERSION = '4.0.0';
+const VERSION = '4.1.0';
 let state = null;
 let today = S.todayISO();
 const ui = {
@@ -77,6 +78,7 @@ async function init() {
   today = S.todayISO();
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   if (!state.onboarded) ui.view = 'onb';
+  else if (!state.profile?.done) ui.view = 'perfil';
   state.lastOpen = today;
   await S.save(state);
   render();
@@ -110,7 +112,7 @@ function setTop(title, { back = false, actions = '' } = {}) {
   $('#back').hidden = !back;
   $('#topAct').innerHTML = actions;
   $('#top').classList.toggle('sub', back);
-  document.body.classList.toggle('sub', back || ui.view === 'onb');
+  document.body.classList.toggle('sub', back || ui.view === 'onb' || (ui.view === 'perfil' && !state.profile.done));
   const tabs = [...document.querySelectorAll('.tabs button')];
   for (const b of tabs) { if (b.dataset.tab === ui.view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }
   const i = tabs.findIndex(b => b.dataset.tab === ui.view);
@@ -122,6 +124,7 @@ function render() {
   const v = ui.view;
   let html = '';
   if (v === 'onb') html = viewOnboarding();
+  else if (v === 'perfil') html = viewPerfil();
   else if (v === 'hoy') html = viewHoy();
   else if (v === 'calendario') html = viewCalendario();
   else if (v === 'temas') html = viewTemas();
@@ -162,7 +165,8 @@ function dueNow() {
     if (!x || !x.st || x.due > T) continue;
     out.push({ t, x });
   }
-  return out.sort((a, b) => a.x.due - b.x.due || a.x.R - b.x.R);
+  const ir = t => ({ alta: 0, media: 1, baja: 2 })[t.importance] ?? 1;
+  return out.sort((a, b) => a.x.due - b.x.due || ir(a.t) - ir(b.t) || a.x.R - b.x.R);
 }
 const doneToday = () => state.log.filter(l => l.date === today && l.topicId && l.rating).sort((a, b) => (b.at || 0) - (a.at || 0));
 
@@ -195,6 +199,7 @@ function viewHoy() {
     h += `<h2 class="sh">Hecho hoy</h2><div class="list glass-list">${done.map(l => doneRow(l)).join('')}</div>`;
   }
   // próximos días
+  h += advanceSection();
   const fc = SR.forecast(ui.sched, SR.addDays(today, 1), SR.addDays(today, 7));
   const nNew = state.topics.filter(t => !t.archived && !ui.sched.get(t.id)?.st).length;
   h += `<h2 class="sh">Próximos días</h2><div class="week">${Array.from({ length: 7 }, (_, i) => {
@@ -209,7 +214,7 @@ function dueRow(t, x) {
   const s = subjOf(t.subjectId);
   const late = SR.toDay(today) - x.due;
   return `<button class="trow" data-act="review" data-id="${t.id}" style="--c:${esc(s.color)}">
-    <i class="tdot"></i><span class="tl"><b>${esc(t.name)}</b><small>${esc(s.name)} · ${late > 0 ? `<span class="late">atrasado ${late === 1 ? '1 día' : `${late} días`}</span>` : 'toca hoy'}${x.guarded ? ' · antes del examen' : ''}</small></span>
+    <i class="tdot"></i><span class="tl"><b>${impMark(t)}${esc(t.name)}</b><small>${esc(s.name)} · ${late > 0 ? `<span class="late">atrasado ${late === 1 ? '1 día' : `${late} días`}</span>` : 'toca hoy'}${x.guarded ? ' · antes del examen' : ''}</small></span>
     <span class="rchip ${retClass(x.R)}" title="Recuerdo estimado">${pct(x.R)}</span>${chev(1)}</button>`;
 }
 function doneRow(l) {
@@ -334,6 +339,7 @@ function viewTemas() {
     h += `<button class="scard" data-act="open-subject" data-id="${s.id}" style="--c:${esc(s.color)}"><span class="sblob" aria-hidden="true"></span>
       <span class="stop"><b>${esc(s.name)}</b>${x.avg != null ? `<span class="rchip ${retClass(x.avg)}">${pct(x.avg)}</span>` : ''}</span>
       <span class="smeta">${x.n ? `${x.studied}/${x.n} temas estudiados` : 'Sin temas'}${x.due ? ` · <b class="late">${x.due} por repasar</b>` : x.next ? ` · próximo repaso ${rel(x.next)}` : ''}</span>
+      ${progressLine(s)}
       <span class="bar"><i style="width:${x.n ? x.studied / x.n * 100 : 0}%"></i></span>
       ${ex ? `<span class="sexam">📝 Examen ${rel(ex.date)} · ${dshort(ex.date)}</span>` : ''}</button>`;
   }
@@ -348,15 +354,17 @@ function viewAsignatura() {
   const x = subjectSummary(s.id);
   let h = `<header class="shero" style="--c:${esc(s.color)}"><h1 class="lt"><i class="subjdot"></i>${esc(s.name)}</h1>
     <p class="lsub">${x.n} tema${x.n === 1 ? '' : 's'} · ${x.studied} estudiado${x.studied === 1 ? '' : 's'}${x.avg != null ? ` · recuerdo medio ${pct(x.avg)}` : ''}</p></header>`;
-  h += `<div class="seg big" role="group">${[['temas', 'Temas'], ['examen', 'Exámenes'], ['notas', 'Notas']].map(([k, l]) => `<button data-act="subtab" data-v="${k}" aria-pressed="${ui.subTab === k}">${l}</button>`).join('')}</div>`;
+  h += `<div class="seg big" role="group">${[['temas', 'Temas'], ['progreso', 'Progreso'], ['examen', 'Exámenes'], ['notas', 'Notas']].map(([k, l]) => `<button data-act="subtab" data-v="${k}" aria-pressed="${ui.subTab === k}">${l}</button>`).join('')}</div>`;
   if (ui.subTab === 'examen') return h + subjectExams(s);
   if (ui.subTab === 'notas') return h + subjectGrades(s);
+  if (ui.subTab === 'progreso') return h + subjectProgress(s);
   return h + subjectTopics(s);
 }
 
 function subjectTopics(s) {
   const ts = S.topicsOfSubject(state, s.id);
-  let h = `<div class="row-gap act-row"><button class="btn small" data-act="add-topics" data-id="${s.id}">${icon('plus', 18)} Añadir temas</button><button class="btn small sec" data-act="study" data-subject="${s.id}">${icon('book', 18)} Registrar estudio</button></div>`;
+  let h = `<div class="row-gap act-row"><button class="btn small" data-act="add-topics" data-id="${s.id}">${icon('plus', 18)} Añadir temas</button><button class="btn small sec" data-act="study" data-subject="${s.id}">${icon('book', 18)} Registrar estudio</button></div>
+    <button class="pchip wide prio-btn" data-act="prio" data-id="${s.id}">${icon('spark', 16)} Prioridades de temas y apartados con Claude</button>`;
   if (!ts.length) return h + `<div class="card empty"><b>Aún no hay temas</b><p>Añádelos uno a uno o pega la lista entera. Para cada uno, elige si es fácil, medio o difícil: cambia la curva.</p></div>`;
   h += `<div class="list glass-list">${ts.map(t => topicRow(t, s)).join('')}</div>`;
   h += `<p class="hint">Toca un tema para ver su curva del olvido, su historial y mover su próximo repaso.</p>`;
@@ -373,7 +381,7 @@ function topicRow(t, s) {
     chip = `<span class="rchip ${retClass(x.R)}">${pct(x.R)}</span>`;
   }
   return `<button class="trow" data-act="topic" data-id="${t.id}" style="--c:${esc(s.color)}"><i class="tdot${x?.st ? '' : ' hollow'}"></i>
-    <span class="tl"><b>${esc(t.name)}</b><small><span class="dchip d-${t.difficulty}">${SR.DIFF_LABEL[t.difficulty]}</span> ${meta}</small></span>${chip}${chev(1)}</button>`;
+    <span class="tl"><b>${impMark(t)}${esc(t.name)}</b><small><span class="dchip d-${t.difficulty}">${SR.DIFF_LABEL[t.difficulty]}</span> ${meta}${s.passes?.length ? ` · ${s.passes.filter(v => t.passes?.[v.id]).length}/${s.passes.length} pasos` : ''}</small></span>${chip}${chev(1)}</button>`;
 }
 
 function subjectExams(s) {
@@ -397,10 +405,11 @@ function viewTema() {
   setTop(t.name, { back: true, actions: `<button class="txt-btn" data-act="edit-topic" data-id="${t.id}">Editar</button>` });
   let h = `<header class="shero" style="--c:${esc(s.color)}"><p class="eyebrow"><i class="subjdot"></i>${esc(s.name)}</p><h1 class="lt sm">${esc(t.name)}</h1></header>`;
   h += `<div class="field"><span>Dificultad del tema</span><div class="seg" role="group">${SR.DIFFS.map(k => `<button data-act="topic-diff" data-id="${t.id}" data-v="${k}" aria-pressed="${t.difficulty === k}">${SR.DIFF_LABEL[k]}</button>`).join('')}</div></div>`;
+  h += topicPlanBlock(t, s);
   if (!x?.st) {
     h += `<div class="card empty"><span class="big-emoji" aria-hidden="true">🌱</span><b>Aún no lo has estudiado</b><p>Cuando lo estudies (leer, subrayar, esquematizar…), regístralo y dime cómo de difícil te pareció. Ahí empieza su curva del olvido.</p>
       <div class="row-gap center"><button class="btn" data-act="study-topic" data-id="${t.id}">Lo he estudiado</button><button class="btn sec" data-act="timer-topic" data-id="${t.id}">${icon('timer', 18)} Con temporizador</button></div></div>`;
-    return h;
+    return h + subsCard(t);
   }
   const T = SR.toDay(today), st = x.st;
   const dueTxt = x.due <= T ? (x.due < T ? `Atrasado ${T - x.due} día${T - x.due === 1 ? '' : 's'}` : 'Hoy') : cap1(rel(x.dueDate));
@@ -412,6 +421,7 @@ function viewTema() {
   h += `<div class="row-gap act-row"><button class="btn" data-act="review" data-id="${t.id}">${icon('review', 18)} Repasar</button><button class="btn sec" data-act="move-due" data-id="${t.id}">${icon('cal', 18)} Mover repaso</button></div>`;
   h += `<div class="card"><b class="ct">Curva del olvido</b>${topicChart(t, x, s)}<p class="mut small">Cada punto es una sesión: el recuerdo vuelve a 100 % y la curva baja más despacio. La línea discontinua es el ${pct(target())}: cuando la curva llega ahí, toca repasar.</p></div>`;
   h += `<div class="card"><b class="ct">Repasar con Claude</b><p class="mut small">Recuperar de memoria (antes de mirar los apuntes) es lo que más fija. Copia un prompt, pégalo en Claude con tus apuntes y valora el repaso al terminar.</p><div class="pgrid">${C.REVIEW_PROMPTS.map(k => `<button class="pchip" data-act="prompt" data-k="${k}" data-id="${t.id}">${icon('copy', 16)} ${C.PROMPT_LABEL[k]}</button>`).join('')}</div></div>`;
+  h += subsCard(t);
   h += `<h2 class="sh">Historial</h2><div class="list glass-list">${[...st.history].reverse().map((ev, i) => {
     const l = state.log.find(z => z.topicId === t.id && z.date === ev.date && z.rating === ev.rating && z.kind === ev.kind);
     return `<button class="trow" ${l ? `data-act="log" data-id="${l.id}"` : ''} style="--c:${esc(s.color)}"><span class="temo" aria-hidden="true">${RATE_EMOJI[ev.rating]}</span>
@@ -706,6 +716,7 @@ function viewAjustes() {
   const stepRow = (label, k, d, val) => `<div class="row"><span class="rl">${label}</span><div class="stepper"><button data-act="set-step" data-k="${k}" data-d="-${d}" aria-label="menos">−</button><b>${val}</b><button data-act="set-step" data-k="${k}" data-d="${d}" aria-label="más">+</button></div></div>`;
   const prev = SR.previewIntervals(c), prevHard = SR.previewIntervals(c, { learn: 2, ratings: [2, 2, 2, 2, 2] });
   let h = `<h1 class="lt">Ajustes</h1><p class="lsub">Tus repasos, a tu manera</p>`;
+  h += `<div class="list"><button class="row" data-act="go-perfil"><span class="rl">Perfil de estudiante<small>${St.SPEEDS.find(x => x[0] === state.profile.speed)[1]} · repasos: ${St.REVIEWS.find(x => x[0] === state.profile.reviews)[1].toLowerCase()} · ${state.profile.likes.length} técnicas que te gustan</small></span>${chev(1)}</button></div>`;
   h += `<h2 class="sh">Cómo se programan los repasos</h2><div class="seg big" role="group"><button data-act="srs-mode" data-v="curva" aria-pressed="${c.mode === 'curva'}">Curva del olvido</button><button data-act="srs-mode" data-v="pasos" aria-pressed="${c.mode === 'pasos'}">Intervalos fijos</button></div>`;
   if (c.mode === 'curva') {
     h += `<div class="list">${stepRow(`Repasar cuando el recuerdo baje al<small>Más alto = repasos más frecuentes y más seguros</small>`, 'srs.target', 0.05, pct(c.target))}</div>
@@ -775,6 +786,87 @@ function setStep(k, d) {
   }
 }
 
+/* ------------------------------------------------- PERFIL Y CÓMO ESTUDIAR */
+function comboSteps(keys) {
+  return `<div class="combo">${keys.map((k, i) => { const a = St.ACT[k]; return `<span class="cstep"><i>${i + 1}</i>${a.e} ${esc(a.name)}</span>`; }).join('<em aria-hidden="true">›</em>')}</div>`;
+}
+const impMark = t => (t.importance === 'alta' ? '<i class="imp" title="Prioridad alta" aria-label="Prioridad alta">★</i>' : '');
+
+function viewPerfil() {
+  const first = !state.profile.done;
+  setTop('Perfil de estudiante', { back: !first });
+  const p = ui.prof || (ui.prof = { ...St.normalizeProfile(state.profile), likes: [...state.profile.likes] });
+  const seg = (k, opts) => `<div class="seg big" role="group">${opts.map(([v, l]) => `<button data-act="pf-set" data-k="${k}" data-v="${v}" aria-pressed="${p[k] === v}">${l}</button>`).join('')}</div>`;
+  let h = `<header class="hero"><p class="eyebrow">${first ? 'Antes de empezar' : 'Tu forma de estudiar'}</p><h1 class="lt">Tu perfil de estudiante</h1>
+    <p class="lsub" style="margin:6px 0 0">Con esto ajusto tus repasos y te propongo cómo estudiar cada asignatura. Es un punto de partida: después mandan tus valoraciones, y lo puedes cambiar cuando quieras.</p></header>`;
+  h += `<div class="card pq"><b class="ct">¿A qué velocidad sientes que aprendes?</b>${seg('speed', St.SPEEDS)}<p class="mut small">Cambia cuánto aguanta un tema recién estudiado (×${num(St.PROFILE_PACE[p.speed], 2)}), y con eso cuándo llegan los primeros repasos.</p></div>`;
+  h += `<div class="card pq"><b class="ct">¿Necesitas muchos repasos o pocos?</b>${seg('reviews', St.REVIEWS)}<p class="mut small">Te avisaré cuando tu recuerdo estimado baje al ${pct(St.PROFILE_TARGET[p.reviews])}. Más alto = más repasos.</p></div>`;
+  h += `<div class="card pq"><b class="ct">¿Te gusta estudiar por vueltas?</b>${seg('vueltas', St.VUELTAS_PREF)}<p class="mut small">Por vueltas: una pasada por todos los temas (leer), luego otra (esquemas)… Si no, tema a tema. Se elige en cada asignatura y tú decides qué es una vuelta.</p></div>`;
+  h += `<div class="card pq"><b class="ct">¿Qué te gusta hacer al estudiar?</b><p class="mut small">Marca todo lo que quieras. Te enseño también cuánto respaldo tiene cada técnica.</p>
+    <div class="actgrid">${St.ACTIVITIES.map(a => { const on = p.likes.includes(a.k); return `<button class="actchip${on ? ' on' : ''}" data-act="pf-like" data-v="${a.k}" aria-pressed="${on}"><span class="ae">${a.e}</span><b>${esc(a.name)}</b><i class="ev ev-${a.ev}">${St.EV_LABEL[a.ev]}</i><small>${esc(a.note)}</small></button>`; }).join('')}</div></div>`;
+  h += `<h2 class="sh">Tu combinación recomendada</h2>`;
+  const whys = new Set();
+  for (const [k, l, d] of St.KINDS) { const r = St.recommend(p, k); r.why.forEach(w => whys.add(w)); h += `<div class="card"><b class="ct">Asignatura ${l.toLowerCase()} <small class="mut">· ${d.toLowerCase()}</small></b>${comboSteps(r.steps)}</div>`; }
+  h += `<div class="card evid-mini"><p><b>Por qué esta mezcla:</b> lo que más ayuda a recordar a largo plazo es sacar la información de memoria (tests, flashcards, ejercicios) y repasarla espaciada. Leer y subrayar sirven para entrar en el tema, pero por sí solos rinden poco (Dunlosky y colaboradores, 2013). Por eso siempre incluyo un paso de recordar sin mirar.</p>${whys.size ? `<ul class="why">${[...whys].map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}</div>`;
+  h += `<div class="actions"><button class="btn wide" data-act="pf-save">${first ? 'Guardar y seguir' : 'Guardar perfil'}</button></div>
+    <p class="hint center">${first ? 'Después crearás tu primera asignatura y podrás cambiar su combinación.' : 'Las asignaturas en las que aún no has marcado ningún paso tomarán la combinación nueva.'}</p>`;
+  return h;
+}
+
+function progressLine(s) {
+  const pr = St.progressOf(s, S.topicsOfSubject(state, s.id)), sh = St.sheetsSummary(s.sheets);
+  if (!pr.total && !sh.total) return '';
+  const m = St.METHODS.find(x => x[0] === s.method)?.[1] || '';
+  return `<span class="smeta">${m}${pr.total ? ` · ${pct(pr.frac)} de los pasos${s.method === 'vueltas' && pr.round != null ? ` (vuelta ${pr.round + 1}/${pr.passes})` : ''}` : ''}${sh.total ? ` · ${sh.done}/${sh.total} ejercicios` : ''}</span>`;
+}
+
+function advanceSection() {
+  const rows = state.subjects.filter(s => s.method !== 'libre').map(s => ({ s, pr: St.progressOf(s, S.topicsOfSubject(state, s.id)) })).filter(o => o.pr.next);
+  if (!rows.length) return '';
+  return `<h2 class="sh">Para avanzar</h2><div class="list glass-list">${rows.map(({ s, pr }) => `<button class="trow" data-act="open-subject" data-id="${s.id}" data-tab="progreso" style="--c:${esc(s.color)}"><i class="tdot hollow"></i><span class="tl"><b>${esc(pr.next.pass.name)} · ${impMark(pr.next.topic)}${esc(pr.next.topic.name)}</b><small>${esc(s.name)}${s.method === 'vueltas' ? ` · vuelta ${pr.round + 1} de ${pr.passes}` : ''} · ${pct(pr.frac)} hecho</small></span>${chev(1)}</button>`).join('')}</div>`;
+}
+
+function subjectProgress(s) {
+  const ts = S.topicsOfSubject(state, s.id);
+  const pr = St.progressOf(s, ts), sh = St.sheetsSummary(s.sheets);
+  const m = St.METHODS.find(x => x[0] === s.method);
+  const next = s.method === 'libre' ? null : pr.next;
+  let h = `<div class="card proghead" style="--c:${esc(s.color)}"><div class="smh"><b>${m[1]}</b><button class="txt-btn" data-act="edit-subject" data-id="${s.id}">Cambiar</button></div>
+    <div class="combo">${s.passes.map((v, i) => `<span class="cstep"><i>${s.method === 'vueltas' ? 'V' : ''}${i + 1}</i>${esc(v.name)}</span>`).join('<em aria-hidden="true">›</em>') || '<span class="mut small">Sin pasos. Toca «Cambiar» para elegirlos.</span>'}</div>
+    ${pr.total ? `<div class="bar"><i style="width:${pr.frac * 100}%"></i></div><p class="mut small" style="margin-top:6px">${pr.done} de ${pr.total} pasos (${pct(pr.frac)})${s.method === 'vueltas' && pr.round != null ? ` · vas por la vuelta ${pr.round + 1} de ${pr.passes}` : ''}</p>` : ''}
+    ${next ? `<button class="nextstep" data-act="pass" data-id="${next.topic.id}" data-p="${next.pass.id}"><small>Siguiente</small><b>${esc(next.pass.name)} · ${impMark(next.topic)}${esc(next.topic.name)}</b><span>Toca cuando lo hayas hecho</span></button>` : pr.total && pr.done === pr.total ? '<p class="donemsg">✓ Todos los pasos hechos. Ahora, a mantenerlo con los repasos.</p>' : ''}</div>`;
+  if (!ts.length) h += `<div class="card empty"><b>Sin temas</b><p>Añádelos en la pestaña Temas.</p></div>`;
+  else if (s.passes.length) {
+    h += `<div class="card gridcard" style="--c:${esc(s.color)}"><div class="ptable-wrap"><table class="ptable"><thead><tr><th scope="col"><span class="sr">Tema</span></th>${s.passes.map((v, i) => `<th scope="col" title="${esc(v.name)}"><span>${s.method === 'vueltas' ? `V${i + 1}` : i + 1}</span>${esc(v.name)}</th>`).join('')}</tr></thead>
+      <tbody>${ts.map(t => `<tr><th scope="row"><button data-act="topic" data-id="${t.id}">${impMark(t)}${esc(t.name)}</button></th>${s.passes.map(v => { const on = !!t.passes?.[v.id]; return `<td><button class="pcell${on ? ' on' : ''}" data-act="pass" data-id="${t.id}" data-p="${v.id}" aria-pressed="${on}" aria-label="${esc(v.name)}: ${esc(t.name)}">${on ? icon('check', 16) : ''}</button></td>`; }).join('')}</tr>`).join('')}</tbody></table></div>
+      <p class="hint" style="margin:10px 2px 0">Toca una casilla para marcarla. La curva del olvido de un tema empieza cuando lo valoras al registrar el estudio.</p></div>`;
+  }
+  h += `<h2 class="sh">Boletines${sh.total ? ` <small class="mut">${sh.done}/${sh.total} ejercicios</small>` : ''}</h2>`;
+  if (!(s.sheets || []).length) h += `<div class="card"><p class="mut small">Añade tus boletines con cuántos ejercicios tienen y ve sumando los que haces.</p></div>`;
+  else h += `<div class="list" style="--c:${esc(s.color)}">${s.sheets.map(b => { const t = S.topicOf(state, b.topicId); return `<div class="row brow"><button class="rl" data-act="sheet-edit" data-id="${b.id}"><b>${esc(b.name)}${b.done >= b.total && b.total ? ' ✓' : ''}</b><small>${t ? esc(t.name) + ' · ' : ''}${b.done} de ${b.total} ejercicios</small><span class="bar"><i style="width:${b.total ? b.done / b.total * 100 : 0}%"></i></span></button><div class="stepper"><button data-act="sheet-bump" data-id="${b.id}" data-d="-1" aria-label="Uno menos">−</button><button data-act="sheet-bump" data-id="${b.id}" data-d="1" aria-label="Uno más">+</button></div></div>`; }).join('')}</div>`;
+  h += `<div class="row-gap act-row"><button class="btn small sec" data-act="sheet-new" data-id="${s.id}">${icon('plus', 18)} Añadir boletín</button></div>`;
+  return h;
+}
+
+function topicPlanBlock(t, s) {
+  let h = `<div class="field"><span>Prioridad para el examen</span><div class="seg" role="group">${[['', 'Sin marcar'], ['alta', 'Alta'], ['media', 'Media'], ['baja', 'Baja']].map(([k, l]) => `<button data-act="topic-imp" data-id="${t.id}" data-v="${k}" aria-pressed="${(t.importance || '') === k}">${l}</button>`).join('')}</div>${t.why ? `<small class="fhint">Claude: ${esc(t.why)}</small>` : '<small class="fhint">Alta: se repasa algo más a menudo y queda más cerca del examen. Baja: algo menos.</small>'}</div>`;
+  if (s.passes?.length) h += `<div class="field"><span>Lo que llevas hecho</span><div class="chips">${s.passes.map(v => { const on = !!t.passes?.[v.id]; return `<button class="schip pass${on ? ' on' : ''}" data-act="pass" data-id="${t.id}" data-p="${v.id}" aria-pressed="${on}">${on ? '✓ ' : ''}${esc(v.name)}</button>`; }).join('')}</div></div>`;
+  return h;
+}
+
+function subsCard(t) {
+  const subs = t.subs || [];
+  return `<div class="card subs"><b class="ct">Apartados</b><p class="mut small">${subs.length ? 'Toca la prioridad para cambiarla. Al repasar te recuerdo los prioritarios.' : 'Divide el tema en apartados (o pídeselo a Claude desde la asignatura) para saber en qué centrarte.'}</p>
+    ${subs.map(a => `<div class="srow"><span>${esc(a.name)}</span><button class="ichip i-${a.importance}" data-act="sub-imp" data-id="${t.id}" data-a="${a.id}">${St.IMP_LABEL[a.importance]}</button><button class="gx" data-act="sub-del" data-id="${t.id}" data-a="${a.id}" aria-label="Quitar apartado">×</button></div>`).join('')}
+    <div class="addrow"><input class="inp" id="subName" placeholder="Nuevo apartado…" maxlength="120"><button class="btn small" data-act="sub-add" data-id="${t.id}">Añadir</button></div></div>`;
+}
+
+function focusSubs(t) {
+  const hi = (t.subs || []).filter(a => a.importance === 'alta');
+  if (!hi.length) return '';
+  return `<div class="focus"><b>★ Céntrate en</b><ul>${hi.map(a => `<li>${esc(a.name)}</li>`).join('')}</ul></div>`;
+}
+
 /* ---------------------------------------------------------- ONBOARDING */
 function viewOnboarding() {
   setTop('Academia');
@@ -784,9 +876,9 @@ function viewOnboarding() {
     <ol class="onb-steps">
       <li><b>Apunta tus temas</b> y si son fáciles, medios o difíciles.</li>
       <li><b>Cuando estudies o repases</b> uno, dime cómo de difícil te resultó.</li>
-      <li><b>Yo te digo cuándo repasarlo</b> según tu curva del olvido. Tú no te preocupas del calendario.</li></ol>
-    <label class="field"><span>Tu primera asignatura</span><input class="inp" id="onbName" placeholder="Biotecnología Vegetal" autocomplete="off"></label>
-    <div class="actions"><button class="btn wide" data-act="onb-go">Empezar</button></div>
+      <li><b>Yo te digo cuándo repasarlo</b> según tu curva del olvido. Tú no te preocupas del calendario.</li>
+      <li><b>Me cuentas cómo te gusta estudiar</b> y te propongo una combinación para cada asignatura, que puedes cambiar.</li></ol>
+    <div class="actions"><button class="btn wide" data-act="onb-go">Crear mi perfil de estudiante</button></div>
     <label class="btn ghost wide" style="cursor:pointer">Restaurar una copia<input type="file" accept="application/json,.json" data-act="import" hidden></label>
     <p class="hint center">Tus datos se quedan en este dispositivo.</p></div>`;
 }
@@ -828,11 +920,14 @@ function reviewSheet(id) {
   const t = S.topicOf(state, id); if (!t) return;
   const s = subjOf(t.subjectId), x = ui.sched.get(t.id);
   const kind = x?.st ? 'review' : 'learn';
-  ui.sheet = { kind: 'review', id, minutes: ui.sheet?.kind === 'review' && ui.sheet.id === id ? ui.sheet.minutes : '' };
+  const same = ui.sheet?.kind === 'review' && ui.sheet.id === id;
+  ui.sheet = { kind: 'review', id, minutes: same ? ui.sheet.minutes : '', passes: same ? ui.sheet.passes : [] };
   openSheet(`<p class="eyebrow center"><i class="subjdot" style="background:${esc(s.color)}"></i>${esc(s.name)}</p><h2 class="center">${esc(t.name)}</h2>
     ${x?.st ? `<p class="sub center">Última sesión ${rel(x.st.lastDate)} · recuerdo estimado ${pct(x.R)}</p>` : '<p class="sub center">Primera vez</p>'}
     ${kind === 'review' ? `<div class="tipbox">${icon('spark', 18)}<span><b>Antes de abrir los apuntes</b>, intenta recordar el tema: escribe un esquema, explícatelo en voz alta o hazte preguntas. Después compruébalo y valora con sinceridad.</span></div>
     <div class="pgrid">${C.REVIEW_PROMPTS.map(k => `<button class="pchip" data-act="prompt" data-k="${k}" data-id="${t.id}">${icon('copy', 16)} ${C.PROMPT_LABEL[k]}</button>`).join('')}</div>` : ''}
+    ${focusSubs(t)}
+    ${s.passes?.length ? `<p class="qh sm">¿Qué has hecho? <span class="mut">(opcional)</span></p><div class="chips">${s.passes.map(v => { const on = ui.sheet.passes.includes(v.id); return `<button class="schip pass${on ? ' on' : ''}" data-act="rs-pass" data-id="${t.id}" data-p="${v.id}" aria-pressed="${on}">${on ? '✓ ' : t.passes?.[v.id] ? '<span class="mut">✓</span> ' : ''}${esc(v.name)}</button>`; }).join('')}</div>` : ''}
     <h3 class="qh">${kind === 'learn' ? '¿Cómo de difícil te ha parecido?' : '¿Cómo te ha ido el repaso?'}</h3>
     ${rateButtons(t, kind, today, 'review-rate')}
     <label class="field"><span>Tiempo (opcional, para tu calendario de horas)</span><input class="inp" type="number" inputmode="numeric" min="0" step="5" placeholder="Minutos" data-sheet="minutes" value="${esc(ui.sheet.minutes)}"></label>
@@ -842,12 +937,12 @@ function reviewSheet(id) {
 /* --- registrar una sesión (uno o varios temas) --- */
 function newStudy(extra = {}) {
   const sid = extra.subjectId || state.subjects[0]?.id || '';
-  return { date: today, minutes: '', subjectId: sid, picks: {}, kinds: {}, newName: '', newDiff: 'media', ...extra };
+  return { date: today, minutes: '', subjectId: sid, picks: {}, kinds: {}, passes: {}, newName: '', newDiff: 'media', ...extra };
 }
 function studySheet() {
   const f = ui.study; if (!f) return;
   ui.sheet = { kind: 'study' };
-  const ts = S.topicsOfSubject(state, f.subjectId);
+  const ts = S.topicsOfSubject(state, f.subjectId), sj = subjOf(f.subjectId);
   const T = SR.toDay(f.date);
   const ev = S.eventsByTopic(state);
   const rows = ts.map(t => {
@@ -856,6 +951,7 @@ function studySheet() {
     const kind = f.kinds[t.id] || (studied ? 'review' : 'learn');
     return `<div class="pick${on ? ' on' : ''}"><button class="pickh" data-act="pick" data-id="${t.id}"><i class="ck">${on ? icon('check', 16) : ''}</i><span class="tl"><b>${esc(t.name)}</b><small>${studied ? 'Ya estudiado' : 'Sin estudiar'} · ${SR.DIFF_LABEL[t.difficulty].toLowerCase()}</small></span></button>
       ${on ? `${studied ? `<div class="seg mini" role="group"><button data-act="pick-kind" data-id="${t.id}" data-v="review" aria-pressed="${kind === 'review'}">Repaso</button><button data-act="pick-kind" data-id="${t.id}" data-v="learn" aria-pressed="${kind === 'learn'}">Lo he vuelto a estudiar</button></div>` : ''}
+        ${sj.passes?.length ? `<p class="qh sm">¿Qué has hecho?</p><div class="chips">${sj.passes.map(v => { const on = (f.passes[t.id] || []).includes(v.id); return `<button class="schip pass${on ? ' on' : ''}" data-act="pick-pass" data-id="${t.id}" data-p="${v.id}" aria-pressed="${on}">${on ? '✓ ' : t.passes?.[v.id] ? '<span class="mut">✓</span> ' : ''}${esc(v.name)}</button>`; }).join('')}</div>` : ''}
         <p class="qh sm">${kind === 'learn' ? '¿Cómo de difícil te ha parecido?' : '¿Cómo te ha ido?'}</p>${rateButtons(t, kind, f.date, 'pick-rate', '').replace(/class="rbtn r(\d)"/g, (m, r) => `class="rbtn r${r}${Number(f.picks[t.id]) === Number(r) ? ' sel' : ''}"`)}` : ''}</div>`;
   }).join('');
   const picked = Object.keys(f.picks);
@@ -870,14 +966,63 @@ function studySheet() {
 }
 
 /* --- asignaturas, temas y exámenes --- */
-function subjectSheet(id) {
+function subjectSheet(id, keep = false) {
   const s = id ? S.subjectOf(state, id) : null;
-  ui.sheet = { kind: 'subject', id, color: ui.sheet?.kind === 'subject' && ui.sheet.id === id && ui.sheet.color ? ui.sheet.color : s?.color || S.nextColor(state) };
+  if (!keep || ui.sheet?.kind !== 'subject') {
+    const kind = s?.kind || 'teorica';
+    ui.sheet = { kind: 'subject', id, name: s?.name || '', color: s?.color || S.nextColor(state), skind: kind,
+      method: s?.method || (state.profile.vueltas === 'no' ? 'temas' : 'vueltas'),
+      passes: s ? s.passes.map(v => ({ ...v })) : St.defaultPasses(state.profile, kind, S.uid), newPass: '', touched: false };
+  }
+  const f = ui.sheet;
+  const rec = St.recommend(state.profile, f.skind);
+  const used = new Set(f.passes.map(v => v.k).filter(Boolean));
+  const vw = f.method === 'vueltas';
   openSheet(`<h2>${s ? 'Editar asignatura' : 'Nueva asignatura'}</h2>
-    <label class="field"><span>Nombre</span><input class="inp" id="sjName" value="${esc(s?.name || '')}" placeholder="Biotecnología Vegetal" autocomplete="off" maxlength="60"></label>
-    <div class="field"><span>Color</span><div class="colors">${S.SUBJECT_COLORS.map(c => `<button class="cdot" data-act="sj-color" data-v="${c}" aria-pressed="${c === ui.sheet.color}" style="background:${c}" aria-label="Color"></button>`).join('')}</div></div>
+    <label class="field"><span>Nombre</span><input class="inp" data-sj="name" value="${esc(f.name)}" placeholder="Biotecnología Vegetal" autocomplete="off" maxlength="60"></label>
+    <div class="field"><span>Color</span><div class="colors">${S.SUBJECT_COLORS.map(c => `<button class="cdot" data-act="sj-color" data-v="${c}" aria-pressed="${c === f.color}" style="background:${c}" aria-label="Color"></button>`).join('')}</div></div>
+    <div class="field"><span>Tipo de asignatura</span><div class="seg" role="group">${St.KINDS.map(([k, l]) => `<button data-act="sj-kind" data-v="${k}" aria-pressed="${f.skind === k}">${l}</button>`).join('')}</div><small class="fhint">${St.KINDS.find(x => x[0] === f.skind)[2]}</small></div>
+    <div class="field"><span>¿Cómo la vas a estudiar?</span><div class="seg" role="group">${St.METHODS.map(([k, l]) => `<button data-act="sj-method" data-v="${k}" aria-pressed="${f.method === k}">${l}</button>`).join('')}</div><small class="fhint">${St.METHODS.find(x => x[0] === f.method)[2]}</small></div>
+    <div class="field"><span>${vw ? 'Qué es una vuelta para ti (en orden)' : 'Tus pasos con cada tema (en orden)'}</span>
+      <div class="plist">${f.passes.map((v, i) => `<div class="prow"><i>${vw ? 'V' : ''}${i + 1}</i><input class="inp" data-sj-pass="${i}" value="${esc(v.name)}" maxlength="40" aria-label="Paso ${i + 1}"><button class="pbtn" data-act="sj-pup" data-i="${i}" aria-label="Subir" ${i ? '' : 'disabled'}>↑</button><button class="pbtn del" data-act="sj-pdel" data-i="${i}" aria-label="Quitar">×</button></div>`).join('') || '<p class="mut small">Sin pasos: añade al menos uno.</p>'}</div>
+      <div class="addrow"><input class="inp" data-sj="newPass" value="${esc(f.newPass)}" placeholder="Otro paso: memorizar, repasar ejercicios…" maxlength="40"><button class="btn small" data-act="sj-padd">Añadir</button></div>
+      <div class="qchips">${St.ACTIVITIES.filter(a => !used.has(a.k)).map(a => `<button class="qchip" data-act="sj-padd-k" data-v="${a.k}">+ ${a.e} ${a.name}</button>`).join('')}</div></div>
+    <div class="card recbox"><b class="ct">Recomendada para ti</b>${comboSteps(rec.steps)}${rec.why.length ? `<ul class="why">${rec.why.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}<button class="btn small tint" data-act="sj-prec">Usar esta combinación</button></div>
     <div class="actions"><button class="btn sec" data-act="close">Cancelar</button><button class="btn" data-act="sj-save">${s ? 'Guardar' : 'Crear'}</button>
     ${s ? `<button class="btn ghost danger wide" data-act="sj-del" data-id="${s.id}">${icon('trash', 18)} Borrar asignatura</button>` : ''}</div>`);
+}
+
+/* --- boletines --- */
+function bolSheet(sid, id) {
+  const sj = subjOf(sid), b = id ? (sj.sheets || []).find(x => x.id === id) : null;
+  ui.sheet = { kind: 'bol', sid, id };
+  openSheet(`<h2>${b ? 'Boletín' : 'Nuevo boletín'}</h2><p class="sub">${esc(sj.name)}</p>
+    <label class="field"><span>Nombre</span><input class="inp" id="bolName" value="${esc(b?.name || `Boletín ${(sj.sheets || []).length + 1}`)}" maxlength="60"></label>
+    <label class="field"><span>Número de ejercicios</span><input class="inp" id="bolTotal" type="number" inputmode="numeric" min="1" value="${b?.total || ''}" placeholder="20"></label>
+    <div class="field"><span>Tema (opcional)</span><select class="inp" id="bolTopic"><option value="">Varios / ninguno</option>${S.topicsOfSubject(state, sid).map(t => `<option value="${t.id}" ${b?.topicId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div>
+    ${b ? `<p class="hint">Llevas ${b.done} de ${b.total}. Los vas sumando con + y − en la pestaña Progreso.</p>` : ''}
+    <div class="actions"><button class="btn sec" data-act="close">Cancelar</button><button class="btn" data-act="bol-save">Guardar</button>
+    ${b ? `<button class="btn ghost danger wide" data-act="bol-del">${icon('trash', 18)} Borrar boletín</button>` : ''}</div>`);
+}
+
+/* --- prioridades con Claude --- */
+function prioSheet(sid) {
+  if (!(ui.sheet?.kind === 'prio' && ui.sheet.id === sid)) ui.sheet = { kind: 'prio', id: sid, text: '', preview: null };
+  const f = ui.sheet, sj = subjOf(sid);
+  if (f.preview) {
+    const nNew = f.preview.filter(m => !m.topic).length;
+    openSheet(`<h2>Revisa antes de aplicar</h2><p class="sub">${f.preview.length} temas leídos${nNew ? ` · ${nNew} no coinciden con tus temas y se crearán nuevos` : ''}. Los apartados de cada tema se sustituyen por los de Claude.</p>
+      <div class="list prio-list">${f.preview.map(m => `<div class="row prow2"><span class="rl"><b>${esc(m.topic ? m.topic.name : m.name)}${m.topic ? '' : ' <em class="newtag">nuevo</em>'}</b><small>${m.why ? esc(m.why) : 'Sin motivo'}${m.subs.length ? ` · ${m.subs.length} apartados (${m.subs.filter(x => x.importance === 'alta').length} prioritarios)` : ''}</small></span>${m.importance ? `<span class="ichip i-${m.importance}">${St.IMP_LABEL[m.importance]}</span>` : ''}</div>`).join('')}</div>
+      <p class="hint">Es la opinión de Claude con lo que le has dado: si algo no te cuadra, cámbialo luego en cada tema. Un tema de prioridad baja se sigue repasando, solo que algo menos.</p>
+      <div class="actions"><button class="btn sec" data-act="prio-back">Atrás</button><button class="btn" data-act="prio-apply">Aplicar</button></div>`);
+    return;
+  }
+  openSheet(`<h2>Prioridades con Claude</h2><p class="sub">${esc(sj.name)} · Claude marca qué temas y apartados pesan más en el examen, y esos se repasan más (sobre todo los días previos).</p>
+    <ol class="psteps"><li><button class="pchip" data-act="prio-copy">${icon('copy', 16)} Copiar el prompt</button></li>
+      <li>Pégalo en Claude y <b>adjunta tus apuntes</b> y, si los tienes, <b>exámenes de otros años</b> (PDF o fotos).</li>
+      <li>Copia su respuesta entera y pégala aquí:</li></ol>
+    <textarea class="inp area" rows="8" data-sheet="text" placeholder="# 1 | Tema 1. Fotosíntesis | alta | sale en 4 de 5 exámenes&#10;- Fase luminosa | alta&#10;- Fotorrespiración | media">${esc(f.text)}</textarea>
+    <div class="actions"><button class="btn sec" data-act="close">Cancelar</button><button class="btn" data-act="prio-read">Revisar</button></div>`);
 }
 
 function addTopicsSheet(sid) {
@@ -1190,12 +1335,58 @@ async function onClick(ev) {
     case 'back': back(); return;
     case 'reload': navigator.serviceWorker?.getRegistration().then(r => r?.waiting?.postMessage('skip')); setTimeout(() => location.reload(), 300); return;
     case 'notice-ok': state.notice = 'v4'; await S.save(state); render(); return;
-    case 'onb-go': {
-      const n = $('#onbName').value.trim();
-      state.onboarded = true; state.notice = 'v4';
-      if (n) { const s = S.saveSubject(state, { name: n.slice(0, 60) }); await S.save(state); ui.stack = []; ui.view = 'temas'; go('asignatura', { subjectId: s.id, subTab: 'temas' }); setTimeout(() => addTopicsSheet(s.id), 350); return; }
-      await S.save(state); go('hoy'); return;
+    case 'onb-go': state.onboarded = true; state.notice = 'v4'; await S.save(state); ui.prof = null; go('perfil'); return;
+    case 'go-perfil': ui.prof = null; go('perfil'); return;
+    case 'pf-set': ui.prof[b.dataset.k] = b.dataset.v; render(); return;
+    case 'pf-like': { const l = ui.prof.likes; const i = l.indexOf(b.dataset.v); if (i >= 0) l.splice(i, 1); else l.push(b.dataset.v); render(); return; }
+    case 'pf-save': {
+      const first = !state.profile.done;
+      S.applyProfile(state, ui.prof); ui.prof = null;
+      if (first) { ui.stack = []; await commit(); go('hoy'); if (!state.subjects.length) setTimeout(() => subjectSheet(null), 350); else toast('Perfil guardado: he puesto la combinación recomendada en tus asignaturas (puedes cambiarla)'); return; }
+      ui.stack.length ? back() : go('ajustes');
+      return commit('Perfil guardado: repasos y combinaciones actualizados');
     }
+    /* asignatura: tipo, método y pasos */
+    case 'sj-kind': { const f = ui.sheet; f.skind = b.dataset.v; if (!f.id && !f.touched) f.passes = St.defaultPasses(state.profile, f.skind, S.uid); return subjectSheet(f.id, true); }
+    case 'sj-method': ui.sheet.method = b.dataset.v; return subjectSheet(ui.sheet.id, true);
+    case 'sj-pup': { const a = ui.sheet.passes, i = Number(b.dataset.i); if (i > 0) [a[i - 1], a[i]] = [a[i], a[i - 1]]; ui.sheet.touched = true; return subjectSheet(ui.sheet.id, true); }
+    case 'sj-pdel': ui.sheet.passes.splice(Number(b.dataset.i), 1); ui.sheet.touched = true; return subjectSheet(ui.sheet.id, true);
+    case 'sj-padd': { const n = (ui.sheet.newPass || '').trim(); if (!n) return; ui.sheet.passes.push({ id: S.uid('v'), name: n.slice(0, 40), k: null }); ui.sheet.newPass = ''; ui.sheet.touched = true; return subjectSheet(ui.sheet.id, true); }
+    case 'sj-padd-k': { const a = St.ACT[b.dataset.v]; ui.sheet.passes.push({ id: S.uid('v'), name: a.name, k: a.k }); ui.sheet.touched = true; return subjectSheet(ui.sheet.id, true); }
+    case 'sj-prec': ui.sheet.passes = St.defaultPasses(state.profile, ui.sheet.skind, S.uid); ui.sheet.touched = true; return subjectSheet(ui.sheet.id, true);
+    /* vueltas, boletines, apartados y prioridades */
+    case 'pass': {
+      const t = S.topicOf(state, id); if (!t) return;
+      const v = subjOf(t.subjectId).passes.find(x => x.id === b.dataset.p);
+      const on = S.togglePass(state, id, b.dataset.p, today);
+      const fresh = on && !ui.sched.get(id)?.st;
+      return commit(on ? `✓ ${v?.name || 'Hecho'} · ${t.name}` : 'Desmarcado', on ? { label: fresh ? 'Valorar' : 'Registrar sesión', fn: () => { ui.study = newStudy({ subjectId: t.subjectId, picks: { [id]: null } }); studySheet(); } } : null);
+    }
+    case 'sheet-new': return bolSheet(id, null);
+    case 'sheet-edit': return bolSheet(ui.subjectId, id);
+    case 'sheet-bump': S.bumpSheet(state, ui.subjectId, id, Number(b.dataset.d)); return commit();
+    case 'bol-save': {
+      const total = Math.round(readNum($('#bolTotal').value));
+      if (!(total > 0)) { toast('Indica cuántos ejercicios tiene'); return; }
+      S.saveSheet(state, ui.sheet.sid, { id: ui.sheet.id, name: $('#bolName').value.trim() || 'Boletín', total, topicId: $('#bolTopic').value || null });
+      closeSheet(); return commit('Boletín guardado');
+    }
+    case 'bol-del': if (!confirm('¿Borrar este boletín?')) return; S.deleteSheet(state, ui.sheet.sid, ui.sheet.id); closeSheet(); return commit('Boletín borrado');
+    case 'topic-imp': { const t = S.topicOf(state, id); t.importance = b.dataset.v || null; return commit(t.importance ? `Prioridad ${St.IMP_LABEL[t.importance].toLowerCase()}: repasos recalculados` : 'Sin prioridad'); }
+    case 'sub-imp': { const t = S.topicOf(state, id); const a = t.subs.find(x => x.id === b.dataset.a); if (!a) return; a.importance = St.IMPORTANCE[(St.IMPORTANCE.indexOf(a.importance) + 1) % 3]; return commit(); }
+    case 'sub-del': { const t = S.topicOf(state, id); t.subs = t.subs.filter(x => x.id !== b.dataset.a); return commit(); }
+    case 'sub-add': { const t = S.topicOf(state, id); const n = $('#subName').value.trim(); if (!n) return; t.subs.push({ id: S.uid('a'), name: n.slice(0, 120), importance: 'media' }); return commit(); }
+    case 'prio': return prioSheet(id);
+    case 'prio-copy': return copyText(St.priorityPrompt(subjOf(ui.sheet.id).name, S.topicsOfSubject(state, ui.sheet.id)), 'Prompt copiado: pégalo en Claude y adjunta tus apuntes y exámenes');
+    case 'prio-read': {
+      const parsed = St.parsePriorities(ui.sheet.text);
+      if (!parsed.length) { toast('No encuentro temas con el formato «# 1 | Tema | alta | motivo». Pega la respuesta completa de Claude.'); return; }
+      ui.sheet.preview = St.matchPriorities(parsed, S.topicsOfSubject(state, ui.sheet.id)); return prioSheet(ui.sheet.id);
+    }
+    case 'prio-back': ui.sheet.preview = null; return prioSheet(ui.sheet.id);
+    case 'prio-apply': { const r = S.applyPriorities(state, ui.sheet.id, ui.sheet.preview, today); closeSheet(); return commit(`Prioridades aplicadas a ${r.updated} tema${r.updated === 1 ? '' : 's'}${r.created ? ` y ${r.created} nuevo${r.created === 1 ? '' : 's'}` : ''}`); }
+    case 'rs-pass': { const a = ui.sheet.passes; const i = a.indexOf(b.dataset.p); if (i >= 0) a.splice(i, 1); else a.push(b.dataset.p); return reviewSheet(id); }
+    case 'pick-pass': { const m = ui.study.passes; const a = m[id] = m[id] || []; const i = a.indexOf(b.dataset.p); if (i >= 0) a.splice(i, 1); else a.push(b.dataset.p); return studySheet(); }
     /* hoy y calendario */
     case 'study': ui.study = newStudy({ subjectId: b.dataset.subject || state.subjects[0]?.id }); return studySheet();
     case 'study-topic': { const t = S.topicOf(state, id); ui.study = newStudy({ subjectId: t.subjectId, picks: { [id]: null } }); return studySheet(); }
@@ -1208,8 +1399,8 @@ async function onClick(ev) {
     case 'review-rate': {
       const t = S.topicOf(state, id); if (!t) return;
       const kind = ui.sched.get(id)?.st ? 'review' : 'learn';
-      const mins = ui.sheet?.minutes || '';
-      const made = S.recordSession(state, { date: today, minutes: mins, items: [{ topicId: id, kind, rating: Number(b.dataset.r) }] });
+      const mins = ui.sheet?.minutes || '', passes = ui.sheet?.passes || [];
+      const made = S.recordSession(state, { date: today, minutes: mins, items: [{ topicId: id, kind, rating: Number(b.dataset.r), passes }] });
       closeSheet();
       const x = S.scheduleOf(state, today).get(id);
       return commit(`${RATE_EMOJI[b.dataset.r]} Guardado · próximo repaso ${x?.dueDate ? rel(x.dueDate) : ''}`, { label: 'Deshacer', fn: () => undoSession(made[0]?.sid) });
@@ -1227,7 +1418,7 @@ async function onClick(ev) {
       const f = ui.study;
       const items = Object.entries(f.picks).filter(([, r]) => r).map(([topicId, rating]) => {
         const studied = (S.eventsByTopic(state).get(topicId) || []).some(e => e.date <= f.date);
-        return { topicId, rating, kind: f.kinds[topicId] || (studied ? 'review' : 'learn') };
+        return { topicId, rating, kind: f.kinds[topicId] || (studied ? 'review' : 'learn'), passes: f.passes[topicId] || [] };
       });
       const made = S.recordSession(state, { date: f.date || today, minutes: f.minutes, subjectId: f.subjectId, items });
       ui.study = null; closeSheet();
@@ -1239,8 +1430,14 @@ async function onClick(ev) {
     case 'edit-subject': return subjectSheet(id);
     case 'sj-color': ui.sheet.color = b.dataset.v; for (const x of document.querySelectorAll('.cdot')) x.setAttribute('aria-pressed', String(x.dataset.v === b.dataset.v)); return;
     case 'sj-save': {
-      const n = $('#sjName').value.trim(); if (!n) { toast('Escribe el nombre'); return; }
-      const s = S.saveSubject(state, { id: ui.sheet.id, name: n.slice(0, 60), color: ui.sheet.color });
+      const f = ui.sheet, n = (f.name || '').trim(); if (!n) { toast('Escribe el nombre'); return; }
+      const passes = f.passes.map(v => ({ ...v, name: v.name.trim() })).filter(v => v.name);
+      if (f.id) {
+        const keep = new Set(passes.map(v => v.id));
+        const lost = S.topicsOfSubject(state, f.id).filter(t => Object.keys(t.passes || {}).some(k => !keep.has(k))).length;
+        if (lost && !confirm(`Has quitado pasos que ya tenías marcados en ${lost} tema${lost === 1 ? '' : 's'}. ¿Borrar esas marcas?`)) return;
+      }
+      const s = S.saveSubject(state, { id: f.id, name: n.slice(0, 60), color: f.color, kind: f.skind, method: f.method, passes });
       const isNew = !ui.sheet.id;
       closeSheet(); state.onboarded = true;
       if (isNew) { await S.save(state); go('asignatura', { subjectId: s.id, subTab: 'temas' }); setTimeout(() => addTopicsSheet(s.id), 350); return; }
@@ -1323,7 +1520,7 @@ async function onClick(ev) {
     /* ajustes */
     case 'set-step': return setStep(b.dataset.k, Number(b.dataset.d));
     case 'srs-mode': state.settings.srs = SR.normalizeSrs({ ...state.settings.srs, mode: b.dataset.v }); return commit(b.dataset.v === 'pasos' ? 'Intervalos fijos: repasos recalculados' : 'Curva del olvido: repasos recalculados');
-    case 'srs-reset': state.settings.srs = SR.normalizeSrs({ ...SR.DEFAULT_SRS, mode: state.settings.srs.mode, steps: state.settings.srs.steps }); return commit('Valores restablecidos');
+    case 'srs-reset': state.settings.srs = SR.normalizeSrs({ ...SR.DEFAULT_SRS, mode: state.settings.srs.mode, steps: state.settings.srs.steps, target: St.PROFILE_TARGET[state.profile.reviews], pace: St.PROFILE_PACE[state.profile.speed] }); return commit('Valores restablecidos');
     case 'export': return doExport();
     case 'export-legacy': return downloadText(S.legacyCopy() || '{}', `academia-version-anterior-${today}.json`);
     case 'reset-ask': {
@@ -1360,6 +1557,8 @@ async function onInput(ev) {
   if (el.dataset.g && ui.view === 'asignatura') return gradeInput(el);
   if (el.dataset.study && ui.study) { ui.study[el.dataset.study] = el.value; if (el.dataset.study === 'minutes') { const btn = document.querySelector('[data-act="study-save"]'); if (btn && !Object.keys(ui.study.picks).length) btn.disabled = !(Number(el.value) > 0); } return; }
   if (el.dataset.sheet && ui.sheet) { ui.sheet[el.dataset.sheet] = el.value; return; }
+  if (el.dataset.sj && ui.sheet?.kind === 'subject') { ui.sheet[el.dataset.sj] = el.value; return; }
+  if (el.dataset.sjPass && ui.sheet?.kind === 'subject') { const v = ui.sheet.passes[Number(el.dataset.sjPass)]; if (v) { v.name = el.value.slice(0, 40); v.k = null; ui.sheet.touched = true; } return; }
 }
 
 async function onChange(ev) {

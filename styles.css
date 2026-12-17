@@ -649,3 +649,76 @@ body.sub::after{opacity:0}
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
   :root{--glass:rgba(255,255,255,.92)}
   .sheet{background:var(--bg)}}
+
+/* ---- v4.1: perfil, vueltas, boletines y prioridades ---- */
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.fhint{font-size:12.5px;color:var(--mut);margin:2px 6px 0;line-height:1.35}
+.pq .seg{margin:8px 0 8px}
+.actgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.actchip{display:flex;flex-direction:column;align-items:flex-start;gap:3px;text-align:left;padding:10px 12px;border-radius:18px;background:var(--fill2);box-shadow:inset 0 0 0 .5px var(--sep);transition:transform .3s var(--spring),background-color .2s,box-shadow .2s}
+.actchip:active{transform:scale(.96)}
+.actchip .ae{font-size:22px;line-height:1.1}
+.actchip b{font:700 14.5px/1.2 var(--round)}
+.actchip small{font-size:11.5px;color:var(--mut);line-height:1.3;display:none}
+.actchip.on{background:var(--acc2);box-shadow:inset 0 0 0 2px var(--acc)}
+.actchip.on small{display:block}
+.ev{font:700 10.5px var(--round);font-style:normal;padding:2px 7px;border-radius:999px}
+.ev-alta{background:var(--okbg);color:var(--ok)}.ev-moderada{background:var(--acc2);color:var(--link)}.ev-baja{background:var(--warnbg);color:var(--warn)}.ev-sin-dato{background:var(--fill);color:var(--mut)}
+.combo{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:8px}
+.combo em{font-style:normal;color:var(--mut);font-weight:700}
+.cstep{display:inline-flex;align-items:center;gap:6px;padding:5px 11px 5px 5px;border-radius:999px;background:var(--fill2);box-shadow:inset 0 0 0 .5px var(--sep);font:650 13.5px var(--round)}
+.cstep i{font-style:normal;min-width:22px;height:22px;padding:0 5px;border-radius:11px;background:var(--c,var(--acc));color:#fff;display:grid;place-items:center;font:800 11px var(--round)}
+.why{margin:10px 0 0;padding-left:18px;font-size:13.5px;line-height:1.4;color:var(--mut)}
+.why li+li{margin-top:4px}
+.evid-mini p{font-size:14px;line-height:1.45}
+.recbox{background:var(--fill2);-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:inset 0 0 0 .5px var(--sep)}
+.recbox .btn{margin-top:12px}
+.plist{display:flex;flex-direction:column;gap:6px}
+.prow{display:flex;align-items:center;gap:6px}
+.prow>i{font-style:normal;flex:none;min-width:30px;height:30px;border-radius:15px;background:var(--acc);color:#fff;display:grid;place-items:center;font:800 12px var(--round)}
+.prow .inp{flex:1;min-height:42px;padding:8px 12px}
+.pbtn{flex:none;width:36px;height:36px;border-radius:50%;background:var(--fill);font:700 17px var(--round);color:var(--link);display:grid;place-items:center}
+.pbtn.del{color:var(--bad)}
+.pbtn[disabled]{opacity:.3}
+.qchips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.qchip{min-height:32px;padding:0 11px;border-radius:999px;background:var(--fill);font:600 12.5px var(--round);color:var(--mut)}
+.qchip:active{transform:scale(.95)}
+.schip.pass{--c:var(--ok)}
+.schip.pass.on{background:var(--okbg);color:var(--ok);box-shadow:inset 0 0 0 1.5px var(--ok)}
+.imp{font-style:normal;color:#e8a317;margin-right:4px}
+.ichip{flex:none;font:700 12px var(--round);padding:4px 10px;border-radius:999px;min-width:56px;text-align:center}
+.i-alta{background:var(--badbg);color:var(--bad)}.i-media{background:var(--acc2);color:var(--link)}.i-baja{background:var(--fill);color:var(--mut)}
+.subs .srow{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:.5px solid var(--sep)}
+.subs .srow:first-of-type{margin-top:8px}
+.subs .srow span{flex:1;font-size:15px}
+.focus{margin-top:14px;background:var(--badbg);border-radius:18px;padding:10px 14px;font-size:14.5px}
+.focus b{font:750 14.5px var(--round);color:var(--bad)}
+.focus ul{margin:4px 0 0;padding-left:18px}
+.prio-btn{margin-top:4px}
+.psteps{margin:14px 0 10px;padding-left:22px;font-size:15px;line-height:1.4;display:grid;gap:10px}
+.prio-list .rl b{font-size:15px}
+.newtag{font-style:normal;font:700 11px var(--round);background:var(--acc2);color:var(--link);padding:1px 7px;border-radius:999px}
+.proghead .smh b{font:800 18px var(--round)}
+.proghead .bar{margin-top:12px}
+.nextstep{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;text-align:left;margin-top:12px;padding:12px 14px;border-radius:20px;background:color-mix(in srgb,var(--c) 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--c) 35%,transparent);transition:transform .3s var(--spring)}
+.nextstep:active{transform:scale(.97)}
+.nextstep small{font:700 11px var(--round);text-transform:uppercase;letter-spacing:.06em;color:var(--mut)}
+.nextstep b{font:750 16px/1.25 var(--round)}
+.nextstep span{font-size:12.5px;color:var(--mut)}
+.donemsg{margin-top:10px;font-weight:650;color:var(--ok)}
+.gridcard{padding:12px 10px 14px}
+.ptable-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.ptable{border-collapse:separate;border-spacing:0;width:100%}
+.ptable thead th{font:650 10.5px/1.15 var(--round);color:var(--mut);padding:0 3px 8px;vertical-align:bottom;text-align:center;min-width:60px;max-width:76px;hyphens:none;word-break:normal;overflow-wrap:break-word}
+.ptable thead th span{display:block;font:800 12px var(--round);color:var(--c);margin-bottom:2px}
+.ptable tbody th{text-align:left;font-weight:600;font-size:14px;padding:4px 6px 4px 2px;position:sticky;left:0;z-index:1;min-width:110px;max-width:160px}
+.ptable tbody th button{text-align:left;line-height:1.2}
+.ptable tbody tr+tr th,.ptable tbody tr+tr td{border-top:.5px solid var(--sep)}
+.ptable td{text-align:center;padding:5px 2px}
+.pcell{width:34px;height:34px;border-radius:11px;background:var(--fill);display:inline-grid;place-items:center;color:#fff;transition:transform .3s var(--spring),background-color .2s}
+.pcell:active{transform:scale(.85)}
+.pcell.on{background:var(--c);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 3px 8px -3px var(--c)}
+.brow{align-items:center}
+.brow .rl{text-align:left;gap:3px}
+.brow .bar{margin-top:6px;height:6px}
+.ptable tbody th{background:color-mix(in srgb,var(--bg) 88%,transparent)}

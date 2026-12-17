@@ -1,6 +1,6 @@
 {
   "name": "academia",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "private": true,
   "description": "Repetición espaciada (PWA para iPhone): temas, dificultad, curva del olvido y cuándo repasar.",
   "type": "module",

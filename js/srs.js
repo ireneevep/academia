@@ -45,8 +45,17 @@ export const DEFAULT_SRS = {
   minDays: 1,
   maxDays: 180,
   examGuard: true,                     // que el último repaso caiga antes del examen
-  examWindow: 3                        // repartir esos repasos en los últimos N días antes del examen
+  examWindow: 3,                       // repartir esos repasos en los últimos N días antes del examen
+  pace: 1                              // ritmo del perfil: multiplica la estabilidad inicial
 };
+/** La importancia de un tema (la que marques o la que proponga Claude) sube o baja su % de repaso. */
+export const IMP_TARGET = { alta: 0.04, media: 0, baja: -0.05 };
+const IMP_RANK = { alta: 0, media: 1, baja: 2 };
+/** Ajustes efectivos para un tema concreto (su importancia cambia el objetivo de retención). */
+export function topicCfg(cfg, topic) {
+  const off = IMP_TARGET[topic?.importance] || 0;
+  return off ? { ...cfg, target: clamp(cfg.target + off, 0.7, 0.97) } : cfg;
+}
 
 export function normalizeSrs(x = {}) {
   const d = DEFAULT_SRS;
@@ -60,7 +69,8 @@ export function normalizeSrs(x = {}) {
     minDays: num(x.minDays, d.minDays, 1, 30),
     maxDays: num(x.maxDays, d.maxDays, 7, 3650),
     examGuard: x.examGuard !== false,
-    examWindow: Math.round(num(x.examWindow, d.examWindow, 1, 14))
+    examWindow: Math.round(num(x.examWindow, d.examWindow, 1, 14)),
+    pace: num(x.pace, d.pace, 0.3, 3)
   };
   for (const k of RATINGS) s.s0[k] = num(x.s0?.[k], d.s0[k], 0.1, 60);
   for (const k of DIFFS) s.diff[k] = num(x.diff?.[k], d.diff[k], 0.3, 3);
@@ -98,7 +108,7 @@ export function replay(topic, events, cfg) {
     const r = Number(e.rating);
     const d = toDay(e.date);
     if (last == null) {
-      S = cfg.s0[r] * df;
+      S = cfg.s0[r] * df * (cfg.pace || 1);
       step = r === 4 ? 1 : 0;
       history.push({ date: e.date, kind: 'learn', rating: r, R: null, Sbefore: null, S, gap: null });
     } else {
@@ -156,7 +166,7 @@ export function schedule({ topics, events, exams = [], settings, today }) {
   }
   for (const t of topics) {
     if (t.archived) continue;
-    const st = replay(t, get(t.id), cfg);
+    const st = replay(t, get(t.id), topicCfg(cfg, t));
     if (!st) { out.set(t.id, { st: null, status: 'nuevo', due: null, dueDate: null, R: null }); continue; }
     let due = st.due, manual = false, guarded = false;
     // repaso movido a mano: vale hasta la siguiente sesión
@@ -172,11 +182,14 @@ export function schedule({ topics, events, exams = [], settings, today }) {
   // los repasos adelantados por un examen se reparten en sus últimos días (no todos la víspera)
   if (cfg.examGuard && cfg.examWindow > 1) {
     const groups = new Map();
-    for (const [id, x] of out) if (x.guarded) { const k = x.exam.id; if (!groups.has(k)) groups.set(k, []); groups.get(k).push({ id, x }); }
+    const byId = new Map(topics.map(t => [t.id, t]));
+    for (const [id, x] of out) if (x.guarded) { const k = x.exam.id; if (!groups.has(k)) groups.set(k, []); groups.get(k).push({ id, x, t: byId.get(id) }); }
     for (const list of groups.values()) {
       const E = toDay(list[0].x.exam.date);
       // primero (más lejos del examen) lo que mejor se recuerda; lo más frágil, lo más cerca del examen
-      list.sort((a, b) => b.x.st.S - a.x.st.S || (a.id < b.id ? -1 : 1));
+      // y, antes que eso, lo importante para el examen va más cerca del examen
+      const rank = o => IMP_RANK[o.t?.importance] ?? 1;
+      list.sort((a, b) => rank(b) - rank(a) || b.x.st.S - a.x.st.S || (a.id < b.id ? -1 : 1));
       const W = Math.min(cfg.examWindow, Math.max(1, list.length));
       list.forEach((o, i) => {
         const k = W - 1 - Math.floor(i * W / list.length); // de E-W a E-1
@@ -216,7 +229,7 @@ export function previewIntervals(settings, { difficulty = 'media', learn = 3, ra
 
 /** Qué pasaría con cada valoración (para enseñarlo antes de elegir). */
 export function whatIf(topic, events, settings, date, kind = 'review') {
-  const cfg = normalizeSrs(settings);
+  const cfg = topicCfg(normalizeSrs(settings), topic);
   const out = {};
   for (const r of RATINGS) {
     const st = replay(topic, [...events, { date, kind, rating: r, at: Date.now() }], cfg);
