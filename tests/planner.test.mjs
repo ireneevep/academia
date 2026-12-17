@@ -1,0 +1,272 @@
+// Pruebas del motor de planificación: node --test tests/
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as P from '../js/planner.js';
+import { randomInput, rng, pick, int } from './gen.mjs';
+
+const CASES = Number(process.env.CASES || 600);
+
+/* ------------------------------------------------------------ utilidades */
+
+function base150(extra = {}) {
+  return {
+    today: '2026-12-01',
+    subjects: [{ id: 's1', name: 'Biotecnología Vegetal', color: '#3d9a66' }],
+    exams: [{ id: 'e1', subjectId: 's1', date: '2027-01-12', target: 7, type: 'desarrollo', importance: 'media', difficulty: 'media', finalReviewDays: 5, ...extra }],
+    topics: [{ id: 't1', examId: 'e1', position: 1, name: 'Temario', amount: 150, unit: 'pages' }],
+    availability: { weekly: [5, 5, 5, 5, 5, 5, 5] }
+  };
+}
+
+const sumBy = (arr, f) => arr.reduce((s, x) => s + f(x), 0);
+
+/* -------------------------------------------------------------- unidades */
+test('parámetros de la nota objetivo (tabla del PRD)', () => {
+  const row = G => { const g = P.gradeParams(G); return [g.m, g.n, g.S, Math.round(g.beta * 100), Math.round(g.minMastery * 100)]; };
+  assert.deepEqual(row(5), [1, 1, 1, 10, 60]);
+  assert.deepEqual(row(7), [1.2, 2, 2, 16, 72]);
+  assert.deepEqual(row(9), [1.4, 3, 3, 22, 84]);
+  assert.deepEqual(row(10), [1.5, 4, 3, 25, 90]);
+  assert.deepEqual(row(3), row(5), 'notas por debajo de 5 se tratan como 5');
+});
+
+test('escenario: 150 págs., media, nota 7, desarrollo = 117,5 h (cálculo a mano del PRD)', () => {
+  const inp = base150();
+  const e = P.estimateExam(inp, inp.exams[0]);
+  assert.equal(e.byPhase[1], 1800); // 150 / 5 = 30 h
+  assert.equal(e.byPhase[2], 1350); // 150 / 8 × 1,2 = 22,5 h
+  assert.equal(e.byPhase[3], 1440); // 150 / 9 × 1,2 × 1,2 = 24 h
+  assert.equal(e.byPhase[4], 900);  // 2 × 150 / 20 = 15 h
+  assert.equal(e.finalMin, 585);    // 2 × 2 h + 2 h + 150 / 20 / 2 = 9,75 h
+  assert.equal(Math.round(e.total / 6) / 10, 117.5);
+  const e9 = P.estimateExam(inp, { ...inp.exams[0], target: 9 });
+  assert.equal(Math.round(e9.total / 60), 141, 'subir a 9 lleva a unas 141 h');
+});
+
+test('la velocidad real cambia la comprensión de 30 h a 21,4 h', () => {
+  const inp = base150();
+  inp.speeds = [{ subjectId: 's1', unit: 'pages', phase: 1, difficulty: 'media', value: 7, source: 'manual' }];
+  assert.equal(P.estimateExam(inp, inp.exams[0]).byPhase[1], Math.round(150 / 7 * 60));
+});
+
+test('repasos espaciados: intervalos que se duplican y acaban la víspera', () => {
+  assert.deepEqual(P.reviewOffsets(21, 3), [3, 9, 21]);
+  for (let k = 1; k <= 6; k++) for (let L = k; L <= 200; L++) {
+    const o = P.reviewOffsets(L, k);
+    assert.equal(o.length, k);
+    assert.equal(o[k - 1], L, `último = L (L=${L}, k=${k})`);
+    let prev = 0, gap = 0;
+    for (const x of o) { assert.ok(x > prev, `distintos días (L=${L},k=${k}): ${o}`); assert.ok(x - prev >= gap, `intervalos no decrecientes (L=${L},k=${k}): ${o}`); gap = x - prev; prev = x; }
+  }
+});
+
+test('pegar lista de temas', () => {
+  const rows = P.parseTopicList('Tema 1. Fotosíntesis — 23 págs\nTema 2: Respiración (18 páginas)\n- Boletín 3 — 12 ejercicios\nTema 4 sin páginas\nEnsamblaje 15\nTema 7\nBoletín 2');
+  assert.deepEqual(rows.map(r => [r.name, r.amount, r.unit]), [
+    ['Tema 1. Fotosíntesis', 23, 'pages'], ['Tema 2: Respiración', 18, 'pages'], ['Boletín 3', 12, 'exercises'], ['Tema 4 sin páginas', 0, 'pages'],
+    ['Ensamblaje', 15, 'pages'], ['Tema 7', 0, 'pages'], ['Boletín 2', 0, 'pages']
+  ]);
+});
+
+/* ------------------------------------------------------------ escenarios */
+test('escenario: dos exámenes con tres días de diferencia', () => {
+  const inp = {
+    today: '2026-12-10',
+    subjects: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }],
+    exams: [
+      { id: 'ea', subjectId: 'a', date: '2027-01-12', target: 7, type: 'test', importance: 'media', difficulty: 'media', finalReviewDays: 3 },
+      { id: 'eb', subjectId: 'b', date: '2027-01-15', target: 7, type: 'desarrollo', importance: 'media', difficulty: 'media', finalReviewDays: 3 }
+    ],
+    topics: [
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `a${i}`, examId: 'ea', position: i, name: `A${i}`, amount: 20 })),
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `b${i}`, examId: 'eb', position: i, name: `B${i}`, amount: 20 }))
+    ],
+    availability: { weekly: [6, 6, 6, 6, 6, 5, 4] }
+  };
+  const pl = P.plan(inp);
+  assert.notEqual(pl.status, 'inviable', pl.feasibility.message);
+  const a13 = pl.tasks.filter(t => t.examId === 'ea' && t.kind === 'phase');
+  assert.ok(a13.every(t => t.date < '2027-01-09'), 'A acaba su temario antes de su ventana final');
+  const bBefore = pl.tasks.filter(t => t.examId === 'eb' && t.date < '2027-01-12');
+  assert.ok(sumBy(bBefore, t => t.minutes) > 0.5 * sumBy(pl.tasks.filter(t => t.examId === 'eb'), t => t.minutes), 'B no queda abandonado');
+});
+
+test('escenario: cuatro exámenes en nueve días sin horas suficientes = Inviable', () => {
+  const exams = [0, 3, 6, 9].map((k, i) => ({ id: `e${i}`, subjectId: `s${i}`, date: P.addDays('2027-01-03', k), target: 7, type: 'desarrollo', importance: 'media', difficulty: 'media', finalReviewDays: 2 }));
+  const inp = {
+    today: '2026-12-20',
+    subjects: exams.map((e, i) => ({ id: `s${i}`, name: `Asig ${i}` })),
+    exams,
+    topics: exams.flatMap(e => Array.from({ length: 5 }, (_, j) => ({ id: `${e.id}t${j}`, examId: e.id, position: j, name: `T${j}`, amount: 20 }))),
+    availability: { weekly: [4, 4, 4, 4, 4, 2, 2] }
+  };
+  const pl = P.plan(inp);
+  assert.equal(pl.status, 'inviable');
+  assert.match(pl.feasibility.message, /Necesitas .* h\/día hasta el .* y tienes .*: faltan \d+ h/);
+  assert.ok(pl.feasibility.binding?.examId, 'señala el examen del corte que falla');
+  const alts = P.alternatives(inp);
+  assert.ok(alts.length > 0);
+  const hours = alts.find(a => a.kind === 'hours');
+  assert.ok(hours, 'propone añadir horas');
+  assert.notEqual(hours.result, 'inviable', 'la alternativa se calcula volviendo a ejecutar el motor');
+});
+
+test('escenario: tema con la lectura ya hecha no planifica la fase 1', () => {
+  const inp = base150();
+  inp.topics.push({ id: 't2', examId: 'e1', position: 2, name: 'Leído', amount: 30, initialPhase: 1 });
+  const pl = P.plan(inp);
+  assert.equal(pl.tasks.filter(t => t.topicId === 't2' && t.kind === 'phase' && t.phase === 1).length, 0);
+  assert.ok(pl.tasks.some(t => t.topicId === 't2' && t.phase === 2));
+});
+
+test('escenario: sesión saltada a mitad de plan reparte el atraso', () => {
+  const inp = base150();
+  inp.availability.weekly = [6, 6, 6, 6, 6, 6, 6];
+  const p0 = P.plan(inp);
+  // pasan cinco días haciendo lo previsto salvo el tercero, que se salta
+  const progress = { t1: { units: {} } };
+  const days = ['2026-12-01', '2026-12-02', '2026-12-04', '2026-12-05'];
+  for (const t of p0.tasks.filter(t => days.includes(t.date) && t.kind === 'phase')) progress.t1.units[t.phase] = (progress.t1.units[t.phase] || 0) + t.units;
+  const p1 = P.plan({ ...inp, today: '2026-12-06', progress });
+  const ideal = P.plan({ ...inp, today: '2026-12-06', progress: { t1: { units: { 1: (progress.t1.units[1] || 0) + sumBy(p0.tasks.filter(t => t.date === '2026-12-03' && t.phase === 1), t => t.units) } } } });
+  const total1 = sumBy(p1.tasks, t => t.minutes), totalI = sumBy(ideal.tasks, t => t.minutes);
+  const skipped = sumBy(p0.tasks.filter(t => t.date === '2026-12-03'), t => t.minutes);
+  assert.ok(Math.abs(total1 - totalI - skipped) <= 15, 'el trabajo saltado vuelve a la bolsa');
+  assert.ok(!p1.tasks.some(t => t.date < '2026-12-06'));
+  const next = sumBy(p1.tasks.filter(t => t.date === '2026-12-06'), t => t.minutes);
+  assert.ok(next <= 6 * 60, 'no se amontona en el día siguiente');
+  assert.ok(['viable', 'exigente', 'inviable'].includes(p1.status));
+});
+
+test('escenario: tareas fijadas y hechas no cambian al reajustar', () => {
+  const inp = base150();
+  const p0 = P.plan(inp);
+  const pin = { ...p0.tasks.find(t => t.date === '2026-12-03'), pinned: true };
+  const p1 = P.plan({ ...inp, today: '2026-12-02', pinned: [pin] });
+  const kept = p1.tasks.find(t => t.id === pin.id);
+  assert.ok(kept && kept.date === pin.date && kept.minutes === pin.minutes);
+});
+
+test('escenario: velocidad real distinta propone el ajuste tras 3 h', () => {
+  const inp = base150();
+  inp.sessions = [1, 2, 3, 4].map(i => ({ id: `x${i}`, subjectId: 's1', unit: 'pages', phase: 1, difficulty: 'media', units: 7, minutes: 60, date: `2026-12-0${i}` }));
+  const props = P.learnSpeeds(inp);
+  assert.equal(props.length, 1);
+  const p = props[0];
+  assert.ok(p.proposed > 6 && p.proposed < 7, `propone ${p.proposed}`); // (5×2 + 28) / 6 = 6,3
+  const before = P.estimateExam(inp, inp.exams[0]).byPhase[1];
+  const after = P.estimateExam({ ...inp, speeds: [{ subjectId: 's1', unit: 'pages', phase: 1, difficulty: 'media', value: p.proposed, source: 'learned' }] }, inp.exams[0]).byPhase[1];
+  assert.ok(Math.abs(after / before - 5 / p.proposed) < 0.01, 'las horas cambian en la proporción esperada');
+  // pocas horas: no propone
+  assert.equal(P.learnSpeeds({ ...inp, sessions: inp.sessions.slice(0, 2) }).length, 0);
+});
+
+test('monotonía: más páginas, más dificultad o más nota nunca bajan las horas', () => {
+  const r = rng(7);
+  for (let i = 0; i < 300; i++) {
+    const inp = randomInput(1000 + i);
+    const e = inp.exams[0];
+    const h = x => P.estimateExam(x, x.exams[0]).total;
+    const h0 = h(inp);
+    const more = { ...inp, topics: inp.topics.map(t => (t.examId === e.id ? { ...t, amount: t.amount + 5 } : t)) };
+    assert.ok(h(more) >= h0);
+    const g = Math.min(10, (e.target || 5) + 0.5 + Math.floor(r() * 3));
+    assert.ok(h({ ...inp, exams: inp.exams.map((x, k) => (k === 0 ? { ...x, target: g } : x)) }) >= h0);
+    const harder = { ...inp, topics: inp.topics.map(t => (t.examId === e.id ? { ...t, difficulty: 'dificil' } : t)) };
+    const easier = { ...inp, topics: inp.topics.map(t => (t.examId === e.id ? { ...t, difficulty: 'facil' } : t)) };
+    assert.ok(h(harder) >= h(easier));
+  }
+});
+
+/* ------------------------------------------------------------ propiedades */
+test(`propiedades del motor en ${CASES} casos aleatorios`, () => {
+  const counts = { viable: 0, exigente: 0, inviable: 0 };
+  for (let c = 0; c < CASES; c++) {
+    const inp = randomInput(c + 1);
+    const pl = P.plan(inp);
+    const ctx = `caso ${c + 1} (${pl.status})`;
+    counts[pl.status]++;
+    // determinismo
+    assert.deepEqual(P.plan(JSON.parse(JSON.stringify(inp))).tasks, pl.tasks, `determinismo · ${ctx}`);
+    const examById = new Map(inp.exams.map(e => [e.id, e]));
+    const T = inp.today;
+    // capacidad
+    const byDay = new Map();
+    for (const t of pl.tasks) byDay.set(t.date, (byDay.get(t.date) || 0) + t.minutes);
+    for (const [d, m] of byDay) assert.ok(m <= P.dayHours(inp, d) * 60 + 1e-6, `capacidad ${d}: ${m} · ${ctx}`);
+    // nada después del examen ni antes de hoy
+    for (const t of pl.tasks) { assert.ok(t.date < examById.get(t.examId).date, `después del examen · ${ctx}`); assert.ok(t.date >= T); }
+    // conservación
+    if (!pl.unplaced.length) {
+      for (const est of pl.estimates) for (const tp of est.topics) for (const f of [1, 2, 3]) {
+        const planned = sumBy(pl.tasks.filter(t => t.topicId === tp.id && t.kind === 'phase' && t.phase === f), t => t.minutes);
+        assert.ok(Math.abs(planned - tp.minutes[f]) <= 15, `conservación ${tp.id} fase ${f}: ${planned} vs ${tp.minutes[f]} · ${ctx}`);
+      }
+      for (const est of pl.estimates) {
+        const planned = sumBy(pl.tasks.filter(t => t.examId === est.examId), t => t.minutes);
+        assert.ok(Math.abs(planned - est.work) <= 15, `conservación examen ${est.examId}: ${planned} vs ${est.work} · ${ctx}`);
+      }
+    }
+    // plazos: si no es Inviable, las vueltas 1–3 acaban antes de la ventana final
+    if (pl.status !== 'inviable') {
+      for (const t of pl.tasks.filter(t => t.kind === 'phase')) {
+        const e = examById.get(t.examId);
+        const P_ = P.addDays(e.date, -Math.max(0, e.finalReviewDays));
+        assert.ok(t.date < P_ || e.finalReviewDays === 0, `plazo vueltas 1–3 · ${ctx}`);
+      }
+      assert.equal(pl.unplaced.length, 0);
+    }
+    // orden de vueltas
+    const byTopic = new Map();
+    for (const t of pl.tasks.filter(t => t.kind === 'phase')) {
+      const k = t.topicId; if (!byTopic.has(k)) byTopic.set(k, {});
+      const o = byTopic.get(k); o[t.phase] = o[t.phase] || { first: t.date, last: t.date };
+      if (t.date < o[t.phase].first) o[t.phase].first = t.date; if (t.date > o[t.phase].last) o[t.phase].last = t.date;
+    }
+    for (const [k, o] of byTopic) for (const f of [2, 3]) if (o[f] && o[f - 1]) assert.ok(o[f].first >= o[f - 1].last, `orden de vueltas ${k} · ${ctx}`);
+    // espaciado: cada repaso empieza después del anterior y antes del examen
+    const rev = new Map();
+    for (const t of pl.tasks.filter(t => t.kind === 'review' && !t.extra)) {
+      const k = t.topicId; if (!rev.has(k)) rev.set(k, new Map());
+      const m = rev.get(k); if (!m.has(t.reviewIndex) || t.date < m.get(t.reviewIndex)) m.set(t.reviewIndex, t.date);
+    }
+    for (const [k, m] of rev) { const idx = [...m.keys()].sort((a, b) => a - b); for (let i = 1; i < idx.length; i++) assert.ok(m.get(idx[i]) >= m.get(idx[i - 1]), `espaciado ${k} · ${ctx}`); }
+    // día anterior exclusivo
+    for (const e of inp.exams) {
+      if (e.eveExclusive === false) continue;
+      const eve = P.addDays(e.date, -1);
+      if (eve < T) continue;
+      const others = sumBy(pl.tasks.filter(t => t.date === eve && t.examId !== e.id && examById.get(t.examId).date !== e.date && !(examById.get(t.examId).eveExclusive !== false && P.addDays(examById.get(t.examId).date, -1) === eve)), t => t.minutes);
+      assert.ok(others <= 90, `víspera de ${e.id} (${eve}): otras ${others} min · ${ctx}`);
+    }
+    // antiacumulación
+    for (const d of byDay.keys()) {
+      const subj = new Map();
+      for (const t of pl.tasks.filter(t => t.date === d)) subj.set(t.subjectId, (subj.get(t.subjectId) || 0) + t.minutes);
+      assert.ok(subj.size <= 3, `máx. 3 asignaturas ${d} · ${ctx}`);
+      for (const [s, m] of subj) {
+        if (m >= 30) continue;
+        // un bloque corto solo se admite si es lo último que queda de ese examen
+        // un bloque corto solo se admite si es lo último que queda de ese examen o termina un trabajo empezado
+        const later = pl.tasks.some(t => t.subjectId === s && t.date > d);
+        const whole = pl.tasks.filter(t => t.subjectId === s && t.date === d).every(t => t.whole || t.finishes);
+        assert.ok(!later || whole, `bloque < 30 min de ${s} el ${d} (${m}) · ${ctx}`);
+      }
+    }
+    // viabilidad honesta
+    if (pl.feasibility.rho > 1 + 1e-9) assert.equal(pl.status, 'inviable', ctx);
+  }
+  console.log('estados:', counts);
+});
+
+test('rendimiento: reajuste en menos de 1 s con 6 exámenes y 80 temas', () => {
+  const exams = Array.from({ length: 6 }, (_, i) => ({ id: `e${i}`, subjectId: `s${i}`, date: P.addDays('2026-12-16', 28 + i * 4), target: 7, type: 'desarrollo', importance: 'media', difficulty: 'media', finalReviewDays: 4 }));
+  const topics = [];
+  for (let k = 0; k < 80; k++) topics.push({ id: `t${k}`, examId: `e${k % 6}`, position: k, name: `Tema ${k}`, amount: 8 });
+  const inp = { today: '2026-12-16', subjects: exams.map((e, i) => ({ id: `s${i}`, name: `S${i}` })), exams, topics, availability: { weekly: [7, 7, 7, 7, 7, 5, 5] } };
+  const t0 = performance.now();
+  const pl = P.plan(inp);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 1000, `${Math.round(ms)} ms`);
+  assert.ok(pl.tasks.length > 0);
+});
