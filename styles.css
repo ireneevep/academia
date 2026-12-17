@@ -778,3 +778,20 @@ body.sub::after{opacity:0}
 .tchip.k-final{background:color-mix(in srgb,var(--c) 26%,transparent)}
 .three{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:8px;margin:8px 0}
 .slotadd .addrow{margin-top:0}
+
+/* ===================== v4.3: plan diseñado por la app ===================== */
+.designc{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:14px 16px;margin-bottom:12px;background:color-mix(in srgb,var(--acc) 12%,var(--glass))}
+.designc .tl b{display:flex;align-items:center;gap:6px;font:750 15.5px var(--round);color:var(--acc)}
+.designc .tl small{color:var(--mut);font-size:13.5px;line-height:1.35}
+.dz{margin-top:12px}
+.dz .row-gap{margin:8px 0 4px}
+.dz textarea+.btn{margin-top:8px}
+.dz .seg{margin-top:6px}
+.dsteps{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:12px}
+.dsteps li{display:flex;gap:12px;align-items:flex-start}
+.dsn{flex:none;min-width:32px;height:26px;border-radius:9px;background:var(--acc);color:#fff;font:800 13px var(--round);display:grid;place-items:center}
+.dst{display:flex;flex-direction:column;gap:3px;min-width:0}
+.dst b{font:700 15px var(--round)}
+.dst small{color:var(--mut);font-size:13.5px;line-height:1.38}
+.dst .ev{align-self:flex-start}
+.mustt{font:750 10.5px var(--round);font-style:normal;background:var(--acc);color:#fff;border-radius:999px;padding:1px 7px;margin-left:4px;vertical-align:2px}

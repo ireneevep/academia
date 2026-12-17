@@ -44,12 +44,31 @@ export const ORDERS = [['auto', 'Automático', 'Por importancia si hay temas mar
   ['importancia', 'Importancia', 'Los prioritarios primero: llegarán al examen con más repasos'],
   ['orden', 'Orden de la lista', 'Como están en la lista (puedes reordenarlos). Mejor si unos temas se apoyan en otros']];
 
+/* ------------------------------------------------------- cómo es el examen */
+export const EXAM_FORMATS = [['test', 'Tipo test'], ['cortas', 'Preguntas cortas'], ['desarrollo', 'Desarrollo'], ['problemas', 'Problemas o ejercicios'], ['practico', 'Casos prácticos'], ['oral', 'Oral']];
+export const OPEN_BOOK = [['no', 'No'], ['formulario', 'Solo formulario'], ['si', 'Sí, apuntes']];
+export function normalizeExamInfo(x = {}) {
+  const formats = {};
+  for (const [k] of EXAM_FORMATS) { const w = Number(x?.formats?.[k]); if (Number.isFinite(w) && w > 0) formats[k] = clamp(Math.round(w), 1, 100); }
+  return {
+    formats,
+    open: OPEN_BOOK.some(o => o[0] === x?.open) ? x.open : 'no',
+    penalty: !!x?.penalty,
+    past: !!x?.past,
+    notes: String(x?.notes || '').slice(0, 1500)
+  };
+}
+const isoOrNull = v => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
 export function normalizePlan(p = {}) {
   return {
-    start: typeof p?.start === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.start) ? p.start : null,
+    start: isoOrNull(p?.start),
+    end: isoOrNull(p?.end),               // último día de vueltas (opcional; si no, hasta los días de repaso)
     reviewDays: Number.isFinite(Number(p?.reviewDays)) ? clamp(Math.round(Number(p.reviewDays)), 0, 21) : 2,
     order: ORDERS.some(o => o[0] === p?.order) ? p.order : 'auto',
-    style: STYLES.some(o => o[0] === p?.style) ? p.style : 'escalonado'
+    style: STYLES.some(o => o[0] === p?.style) ? p.style : 'escalonado',
+    exam: normalizeExamInfo(p?.exam),
+    must: Array.isArray(p?.must) ? [...new Set(p.must.filter(k => typeof k === 'string'))].slice(0, 12) : [],
+    mocks: Array.isArray(p?.mocks) ? p.mocks.filter(m => m && isoOrNull(m.date)).map(m => ({ date: m.date, grade: Number.isFinite(Number(m.grade)) && m.grade !== null && m.grade !== '' ? Number(m.grade) : null })) : []
   };
 }
 
@@ -143,7 +162,7 @@ function spanOf(nPass, cfg, f) {
  * Simula una asignatura con plan. Devuelve las tareas colocadas y lo que no cabe.
  * cap(d): huecos libres ese día para esta asignatura (ya descontado lo de otras).
  */
-function simulate({ s, topics, events, cfg, plan, T, A, B, cap, doneToday, f, lastIntro }) {
+function simulate({ s, topics, events, cfg, plan, T, A, B, R = B, cap, doneToday, f, lastIntro }) {
   const vs = vueltasOf(s);
   const tasks = [], used = new Map();
   const st = topics.map(t => {
@@ -181,15 +200,16 @@ function simulate({ s, topics, events, cfg, plan, T, A, B, cap, doneToday, f, la
     x.due = d + (x.remaining.length ? (style === 'escalonado' ? Math.max(1, Math.round(r.interval * f)) : 1) : r.interval);
     x.ideal = x.due;
   };
-  for (let d = T; d <= B; d++) {
+  // vueltas hasta B; desde ahí y hasta los días de repaso (R), solo repasos
+  for (let d = T; d <= R; d++) {
     let room = cap(d) - (d === T ? doneToday : 0);
     if (room <= 0) continue;
     // 1) lo que ya toca: vueltas espaciadas y repasos de temas empezados (lo más atrasado y lo importante antes)
-    const ready = st.filter(x => !x.fresh && x.due != null && x.due <= d && (x.remaining.length || x.due <= B))
+    const ready = st.filter(x => !x.fresh && x.due != null && x.due <= d && (x.remaining.length ? d <= B : x.due <= R))
       .filter(x => style !== 'completo' || !x.remaining.length)
       .sort((a, b) => a.due - b.due || rankOf(a.t) - rankOf(b.t));
     for (const x of ready) { if (room <= 0) break; take(x, d, x.remaining.length ? 'pass' : 'review', x.remaining[0]?.id); room--; }
-    if (room <= 0) continue;
+    if (room <= 0 || d > B) continue;
     if (style === 'escalonado') {
       // 2) temas nuevos al ritmo que deja terminar a tiempo
       if (d >= A && W > 0) acc += weight(d) * (fresh.length + startedToday) / W;
@@ -260,7 +280,7 @@ export function buildAgenda(input) {
     const { s, plan, E, exam, Wstart } = a;
     const cfg = SR.topicCfg(base, null, offsets.get(s.id) || 0);
     const ts = topicsOf(s.id), { mode, list } = orderTopics(ts, plan);
-    const A = Math.max(T, toDay(plan.start)), B = Wstart - 1;
+    const R = Wstart - 1, B = plan.end ? Math.min(R, toDay(plan.end)) : R, A = Math.max(T, toDay(plan.start));
     const doneToday = ts.filter(t => (events.get(t.id) || []).some(e => e.date === today) || Object.values(t.passes || {}).includes(today)).length;
     const cap = d => (reservedByOther(d, s.id) ? 0 : Math.max(0, capOf(d) - (usedAll.get(d) || 0)));
     // Reparto: los temas nuevos entran a lo largo de una parte p del periodo y el resto queda para
@@ -274,7 +294,7 @@ export function buildAgenda(input) {
     const f0 = span1 ? clamp((B - lastIntro) / span1, 0.2, 1) : 1;
     let best = null;
     for (const f of [f0, f0 * 0.8, f0 * 0.6, f0 * 0.45, 0.2].map(x => Math.max(0.2, Math.round(x * 100) / 100))) {
-      const r = simulate({ s, topics: list, events, cfg, plan, T, A, B, cap, doneToday, f, lastIntro });
+      const r = simulate({ s, topics: list, events, cfg, plan, T, A, B, R, cap, doneToday, f, lastIntro });
       r.f = f;
       if (!best || r.overflow.length < best.overflow.length) best = r;
       if (!r.overflow.length) break;
@@ -302,6 +322,11 @@ export function buildAgenda(input) {
         const upto = Math.round(total * (k + 1) / wDays.length) - todayIn;
         for (; i < Math.max(0, upto) && i < pending.length; i++) push({ day: d, sid: s.id, tid: pending[i].t.id, kind: 'final', passId: null, late: false, planned: true });
       });
+    }
+    // simulacro con exámenes de otros años: el primer día de repaso (o la víspera si no hay días de repaso)
+    const mockFrom = plan.reviewDays ? Wstart : E - 1;
+    if (plan.exam.past && !plan.mocks.some(m => toDay(m.date) >= mockFrom - 7) && Math.max(T, mockFrom) < E) {
+      push({ day: Math.max(T, mockFrom), sid: s.id, tid: null, kind: 'mock', passId: null, late: false, planned: true });
     }
     const last = best.tasks.filter(t => t.kind === 'pass').reduce((m, t) => Math.max(m, t.day), -Infinity);
     const reviewsBefore = new Map(ts.map(t => [t.id, best.tasks.filter(x => x.tid === t.id && x.kind === 'review').length + (events.get(t.id) || []).filter(e => e.kind === 'review').length]));
@@ -343,7 +368,8 @@ export function buildAgenda(input) {
     }
     push({ ...it, day: d });
   }
-  for (const list of byDay.values()) list.sort((a, b) => (b.late - a.late) || ({ final: 0, review: 1, pass: 2 }[a.kind] - { final: 0, review: 1, pass: 2 }[b.kind]));
+  const KO = { mock: -1, final: 0, review: 1, pass: 2 };
+  for (const list of byDay.values()) list.sort((a, b) => (b.late - a.late) || (KO[a.kind] - KO[b.kind]));
   return { byDay, info, reserved, cap: capOf, hours, T, horizon };
 }
 

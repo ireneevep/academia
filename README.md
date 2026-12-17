@@ -132,6 +132,33 @@ Todo esto son reglas sencillas y ajustables, no valores medidos:
 
 Las fechas lejanas del plan suponen que valoras «Normal». Si un tema te cuesta, sus vueltas se acercan.
 
+## La app diseña tu plan (v4.3)
+
+En la pestaña **Plan** de cada asignatura, **Diseñar mi plan** (o «Rediseñar con el examen») hace que la app elija las vueltas por ti:
+
+1. **Describe el examen** con tus palabras: «60 % tipo test, los fallos restan, 40 % desarrollo, sin apuntes, tengo exámenes de otros años». **Leer mi descripción** lo interpreta en el propio iPhone con un lector de palabras clave sencillo; revisa siempre lo que marca. Si la descripción es larga (o tienes la guía docente), **Prompt para Claude** copia una petición; pegas la respuesta y se rellena sola.
+2. Ajusta lo que haga falta: tipo de preguntas con su peso, si puedes llevar apuntes (no / formulario / sí), si los fallos restan y si tienes exámenes de otros años.
+3. Marca lo que quieres hacer **sí o sí** (por ejemplo, esquemas). Eso nunca se quita.
+4. Elige **cuándo empiezas**, **cuándo terminas las vueltas** (opcional) y **cuántos días de repaso** dejas antes del examen.
+
+Cómo decide (son reglas mías, no un estudio):
+
+- Siempre empieza por la **lectura** (con subrayado si te gusta).
+- Después, **una forma de organizar** el temario: tus «sí o sí», o si no tu favorita.
+- Luego, **práctica de recuperación parecida al examen** (procesamiento apropiado para la transferencia, Morris, Bransford y Franks 1977):
+  - test → tests;
+  - preguntas cortas → flashcards o recitar;
+  - desarrollo → redactar de memoria;
+  - problemas o casos → ejercicios, y rehacerlos si pesan mucho o tienes exámenes antiguos;
+  - oral → explicarlo en voz alta.
+- Con apuntes permitidos añade **preparar apuntes para consultar**. Ojo: el examen con apuntes no ahorra estudiar; la evidencia sobre esto es limitada.
+- Cierra con **repasos espaciados**.
+- Si no cabe en los días que hay, quita primero los pasos opcionales menos importantes y te dice cuáles. Lo «sí o sí» no se toca. Las favoritas que no use aparecen en una lista, con el porqué.
+- Te enseña la **separación entre vueltas** respecto a la ideal. Si sale baja, es mejor tener menos vueltas que vueltas apelotonadas.
+- Con exámenes de otros años pone un **simulacro** al empezar los días de repaso. Si lo haces mucho antes, cuenta como práctica y el del final sigue en el plan.
+
+Los días salen intercalados: por ejemplo, hoy esquema del tema 1 y lectura del tema 2; mañana, tests del tema 1 y esquema del tema 2.
+
 ## Pestañas
 
 | Pestaña | Qué hay |

@@ -230,6 +230,49 @@ export function agendaOf(s, today, sched = scheduleOf(s, today)) {
     term: s.term, holidays: s.holidays, offsets: offsetsOf(s, today), sched, today });
 }
 
+/* ------------------------------------------------------- plan diseñado por la app */
+/**
+ * Propone las vueltas de una asignatura según el examen y tus gustos, y comprueba si caben en tus fechas.
+ * Si no caben, quita pasos opcionales (nunca los «sí o sí») hasta que quepan o no quede nada que quitar.
+ */
+export function designPlanFor(s, sid, { exam, must = [], start, end = null, reviewDays }, today) {
+  const sj = subjectOf(s, sid); if (!sj) return null;
+  const d = St.designPlan({ profile: s.profile, kind: sj.kind, exam, must });
+  const byK = new Map(sj.passes.filter(v => v.k).map(v => [v.k, v.id]));
+  const fit = steps => {
+    const passes = steps.map(k => ({ id: byK.get(k) || 'nuevo-' + k, name: St.stepName(d, k), k }));
+    const tmp = { ...sj, method: 'vueltas', passes, plan: P.normalizePlan({ ...sj.plan, start, end, reviewDays, exam, must, style: 'escalonado' }) };
+    const ag = P.buildAgenda({ subjects: s.subjects.map(x => (x.id === sid ? tmp : x)), topics: s.topics, events: eventsByTopic(s), exams: s.exams,
+      settings: s.settings, term: s.term, holidays: s.holidays, offsets: offsetsOf(s, today), sched: scheduleOf(s, today), today });
+    return { info: ag.info.get(sid), agenda: ag, passes };
+  };
+  let steps = d.steps.slice(), r = fit(steps);
+  const dropped = [];
+  for (const k of d.dropOrder) {
+    if (!r.info?.active || !r.info.overflow.length) break;
+    steps = steps.filter(x => x !== k); dropped.push(k); r = fit(steps);
+  }
+  return { ...d, steps, dropped, info: r.info, agenda: r.agenda, passes: r.passes };
+}
+/** Aplica la propuesta: las vueltas (conservando lo ya marcado en pasos que siguen) y las fechas. */
+export function applyDesign(s, sid, design, { exam, must = [], start, end = null, reviewDays }) {
+  const sj = subjectOf(s, sid); if (!sj) return null;
+  const byK = new Map(sj.passes.filter(v => v.k).map(v => [v.k, v.id]));
+  const passes = design.steps.map(k => ({ id: byK.get(k) || uid('v'), name: St.stepName(design, k), k }));
+  saveSubject(s, { id: sid, method: 'vueltas', passes });
+  return savePlan(s, sid, { start, end, reviewDays, exam, must, style: 'escalonado' });
+}
+/** Lo que se perdería al aplicar: temas con marcas en pasos que desaparecen. */
+export function lostTicks(s, sid, steps) {
+  const sj = subjectOf(s, sid); if (!sj) return 0;
+  const keep = new Set(sj.passes.filter(v => v.k && steps.includes(v.k)).map(v => v.id));
+  return topicsOfSubject(s, sid).filter(t => Object.keys(t.passes || {}).some(k => !keep.has(k))).length;
+}
+export function markMock(s, sid, date, grade = null) {
+  const sj = subjectOf(s, sid); if (!sj) return;
+  sj.plan.mocks.push({ date, grade: grade == null || grade === '' || !Number.isFinite(Number(grade)) ? null : Number(grade) });
+}
+
 /* ------------------------------------------------------------ plan y clases */
 export function savePlan(s, sid, patch) {
   const x = subjectOf(s, sid); if (!x) return null;

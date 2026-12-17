@@ -9,7 +9,7 @@ import * as R from './rewards.js';
 import * as St from './study.js';
 import * as P from './plan.js';
 
-const VERSION = '4.2.0';
+const VERSION = '4.3.0';
 let state = null;
 let today = S.todayISO();
 const ui = {
@@ -103,7 +103,7 @@ function refresh() {
   ui.sched = S.scheduleOf(state, today);
   ui.agenda = S.agendaOf(state, today, ui.sched);
   ui.nextTask = new Map();
-  for (const d of [...ui.agenda.byDay.keys()].sort((a, b) => a - b)) for (const k of ui.agenda.byDay.get(d)) if (!ui.nextTask.has(k.tid)) ui.nextTask.set(k.tid, k);
+  for (const d of [...ui.agenda.byDay.keys()].sort((a, b) => a - b)) for (const k of ui.agenda.byDay.get(d)) if (k.tid && !ui.nextTask.has(k.tid)) ui.nextTask.set(k.tid, k);
 }
 async function commit(msg, action) {
   refresh();
@@ -843,6 +843,7 @@ function taskLabel(k, short = false) {
   return k.kind === 'final' ? (short ? 'Repaso final' : 'Repaso para el examen') : 'Repaso';
 }
 function taskRow(k, { when = false } = {}) {
+  if (k.kind === 'mock') { const s = subjOf(k.sid); return `<button class="trow" data-act="mock" data-id="${s.id}" style="--c:${esc(s.color)}"><span class="temo" aria-hidden="true">📝</span><span class="tl"><b>Simulacro de examen</b><small><span class="klabel k-final">Examen de otro año</span> ${esc(s.name)}${when ? ` · ${rel(SR.fromDay(k.day))}` : ''}</small></span>${chev(1)}</button>`; }
   const t = S.topicOf(state, k.tid); if (!t) return '';
   const s = subjOf(k.sid), x = ui.sched.get(t.id), T = SR.toDay(today);
   const late = k.late ? T - (k.ideal ?? T) : 0;
@@ -901,11 +902,16 @@ function subjectPlan(s) {
   const ts = S.topicsOfSubject(state, s.id), p = s.plan, inf = ui.agenda.info.get(s.id) || {};
   if (!ex) return `<div class="card empty"><span class="big-emoji" aria-hidden="true">🗓️</span><b>Primero, la fecha del examen</b><p>Con ella y el día en que quieras empezar, reparto las vueltas y los repasos de todos los temas hasta el examen.</p><button class="btn" data-act="new-exam" data-id="${s.id}">Añadir examen</button></div>`;
   if (!ts.length) return `<div class="card empty"><b>Añade antes los temas</b><p>El plan reparte las vueltas de cada tema.</p><button class="btn" data-act="add-topics" data-id="${s.id}">Añadir temas</button></div>`;
-  if (!p.start) return `<div class="card empty"><span class="big-emoji" aria-hidden="true">🧭</span><b>Tu plan hasta el examen</b><p>Dime cuándo empiezas y cuántos días quieres dejar solo para repasar. Coloco las vueltas de todos los temas, espaciadas, para que te dé tiempo, y después los repasos. Examen ${rel(ex.date)} (${dshort(ex.date)}).</p><button class="btn" data-act="plan-create" data-id="${s.id}">Ver mi plan personalizado</button></div>`;
+  if (!p.start) return `<div class="card empty"><span class="big-emoji" aria-hidden="true">🧭</span><b>Tu plan hasta el examen</b><p>Cuéntame cómo es el examen y cuándo quieres empezar. Yo elijo las vueltas (con tus técnicas favoritas y lo que quieras sí o sí) y las reparto, espaciadas, hasta el examen ${rel(ex.date)} (${dshort(ex.date)}).</p>
+    <div class="row-gap center"><button class="btn" data-act="design" data-id="${s.id}">${icon('spark', 18)} Diseñar mi plan</button><button class="btn sec" data-act="plan-create" data-id="${s.id}">Con mis vueltas</button></div></div>`;
   const vw = s.method === 'vueltas';
   const seg = (k, opts, cur) => `<div class="seg" role="group">${opts.map(([v, l]) => `<button data-act="plan-set" data-id="${s.id}" data-k="${k}" data-v="${v}" aria-pressed="${cur === v}">${l}</button>`).join('')}</div>`;
-  let h = `<div class="card plancfg"><b class="ct">Cómo lo quieres</b>
-    <label class="field"><span>Empiezo el</span><input class="inp" type="date" data-plan="start" data-id="${s.id}" value="${esc(p.start)}" max="${esc(ex.date)}"></label>
+  const exd = examSummary(p.exam);
+  let h = `<button class="card designc" data-act="design" data-id="${s.id}"><span class="tl"><b>${icon('spark', 16)} ${exd ? 'Rediseñar con el examen' : 'Que la app elija tus vueltas'}</b><small>${exd ? esc(exd) : 'Según cómo es el examen, tus técnicas favoritas y lo que quieras sí o sí'}</small></span>${chev(1)}</button>
+    <div class="card plancfg"><b class="ct">Cómo lo quieres</b>
+    <div class="two"><label class="field"><span>Empiezo el</span><input class="inp" type="date" data-plan="start" data-id="${s.id}" value="${esc(p.start)}" max="${esc(ex.date)}"></label>
+    <label class="field"><span>Termino las vueltas</span><input class="inp" type="date" data-plan="end" data-id="${s.id}" value="${esc(p.end || '')}" min="${esc(p.start)}" max="${esc(ex.date)}"></label></div>
+    <small class="fhint">${p.end ? 'Entre ese día y los días de repaso, solo repasos espaciados.' : 'Sin fecha: las vueltas llegan hasta los días de repaso.'}</small>
     <div class="row inrow"><span class="rl">Días solo para repasar<small>Antes del examen. Esos días las demás asignaturas no ponen vueltas</small></span><div class="stepper"><button data-act="plan-rd" data-id="${s.id}" data-d="-1" aria-label="menos">−</button><b>${p.reviewDays}</b><button data-act="plan-rd" data-id="${s.id}" data-d="1" aria-label="más">+</button></div></div>
     ${vw ? `<div class="field"><span>Las vueltas</span>${seg('style', P.STYLES, p.style)}<small class="fhint">${P.STYLES.find(x => x[0] === p.style)[2]}</small></div>` : ''}
     <div class="field"><span>Orden de los temas</span>${seg('order', P.ORDERS, p.order)}<small class="fhint">${P.ORDERS.find(x => x[0] === p.order)[2]}${p.order !== 'orden' && !ts.some(t => t.importance) ? '. Aún no hay temas marcados: <button class="lnk" data-act="prio" data-id="' + s.id + '">pídeselo a Claude</button>' : ''}</small></div></div>`;
@@ -932,13 +938,99 @@ function subjectPlan(s) {
     const list = (ui.agenda.byDay.get(d) || []).filter(k => k.sid === s.id);
     const rs = (ui.agenda.reserved.get(d) || []).includes(s.id), other = (ui.agenda.reserved.get(d) || []).filter(x => x !== s.id);
     if (!list.length && !rs && !other.length) continue;
-    rows.push(`<div class="tlday${rs ? ' resv' : ''}${d === T ? ' now' : ''}"><span class="tld"><b>${parts(SR.fromDay(d))[2]}</b><small>${d === T ? 'hoy' : DSHORT[SR.weekday(d)] + ' ' + MSHORT[parts(SR.fromDay(d))[1] - 1]}</small></span><div class="tlt">${other.length && !list.length ? `<span class="mut small">Repaso de ${esc(other.map(x => subjOf(x).name).join(', '))}</span>` : ''}${list.map(k => { const t = S.topicOf(state, k.tid); return `<button class="tchip k-${k.kind}" data-act="task" data-id="${k.tid}" data-p="${k.passId || ''}"><em>${esc(taskLabel(k, true))}</em>${esc(t?.name || '')}</button>`; }).join('')}</div></div>`);
+    rows.push(`<div class="tlday${rs ? ' resv' : ''}${d === T ? ' now' : ''}"><span class="tld"><b>${parts(SR.fromDay(d))[2]}</b><small>${d === T ? 'hoy' : DSHORT[SR.weekday(d)] + ' ' + MSHORT[parts(SR.fromDay(d))[1] - 1]}</small></span><div class="tlt">${other.length && !list.length ? `<span class="mut small">Repaso de ${esc(other.map(x => subjOf(x).name).join(', '))}</span>` : ''}${list.map(k => { if (k.kind === 'mock') return `<button class="tchip k-final" data-act="mock" data-id="${s.id}"><em>Simulacro</em>📝 Examen de otro año</button>`; const t = S.topicOf(state, k.tid); return `<button class="tchip k-${k.kind}" data-act="task" data-id="${k.tid}" data-p="${k.passId || ''}"><em>${esc(taskLabel(k, true))}</em>${esc(t?.name || '')}</button>`; }).join('')}</div></div>`);
   }
   rows.push(`<div class="tlday exam"><span class="tld"><b>${parts(ex.date)[2]}</b><small>${MSHORT[parts(ex.date)[1] - 1]}</small></span><div class="tlt"><b>📝 Examen</b></div></div>`);
   h += `<h2 class="sh">Día a día</h2><div class="card tline" style="--c:${esc(s.color)}">${rows.slice(0, 14).join('')}${rows.length > 14 ? `<details><summary>Ver hasta el examen (${rows.length - 14} días más)</summary>${rows.slice(14).join('')}</details>` : ''}</div>
     <p class="hint">Es una guía que se rehace sola cada vez que registras algo o te saltas un día. Las fechas lejanas suponen que vas valorando «Normal»; si un tema te cuesta, sus vueltas se acercan.</p>
     <div class="row-gap act-row"><button class="btn small ghost danger" data-act="plan-off" data-id="${s.id}">Quitar el plan</button></div>`;
   return h;
+}
+
+
+/* --- diseñar el plan a partir del examen --- */
+function examSummary(e) {
+  if (!e) return '';
+  const f = Object.entries(e.formats || {}).sort((a, b) => b[1] - a[1]);
+  if (!f.length) return '';
+  const tot = f.reduce((a, [, w]) => a + w, 0);
+  const lab = Object.fromEntries(P.EXAM_FORMATS);
+  return `${f.map(([k, w]) => `${lab[k]}${f.length > 1 && tot > f.length ? ` ${Math.round(w / tot * 100)} %` : ''}`).join(' · ')}${e.open === 'si' ? ' · con apuntes' : e.open === 'formulario' ? ' · con formulario' : ''}${e.penalty ? ' · restan fallos' : ''}${e.past ? ' · con exámenes de otros años' : ''}`;
+}
+function designSheet(sid, keep = false) {
+  const sj = S.subjectOf(state, sid); if (!sj) return;
+  const ex = S.activeExams(state).filter(e => e.subjectId === sid && e.date >= today).sort((a, b) => a.date.localeCompare(b.date))[0];
+  if (!keep || ui.sheet?.kind !== 'design' || ui.sheet.id !== sid) {
+    const p = sj.plan, e = p.exam;
+    ui.sheet = { kind: 'design', id: sid, view: 'form', formats: { ...e.formats }, open: e.open, penalty: e.penalty, past: e.past, notes: e.notes, reply: '',
+      must: [...p.must], start: p.start || today, end: p.end, reviewDays: p.reviewDays, result: null };
+  }
+  const f = ui.sheet;
+  if (f.view === 'result' && f.result) return designResult(sj, ex);
+  const hasW = Object.values(f.formats).some(w => w > 1);
+  const exam = { formats: f.formats, open: f.open, penalty: f.penalty, past: f.past, notes: f.notes };
+  openSheet(`<h2>Diseña tu plan</h2><p class="sub">${esc(sj.name)}${ex ? ` · examen ${dlong(ex.date)}` : ''}</p>
+    <div class="card dz"><b class="ct">¿Cómo es el examen?</b>
+      <textarea class="inp area" rows="3" data-sheet="notes" placeholder="Cuéntamelo con tus palabras: «70 % tipo test, los fallos restan, y 30 % de problemas; se puede llevar formulario; tengo exámenes de otros años»…">${esc(f.notes)}</textarea>
+      <div class="row-gap"><button class="btn small tint" data-act="dz-read">Leer mi descripción</button><button class="btn small sec" data-act="dz-prompt">${icon('copy', 16)} Prompt para Claude</button></div>
+      ${f.claude ? `<textarea class="inp area" rows="4" data-sheet="reply" placeholder="Pega aquí la respuesta de Claude (TEST: 60…)">${esc(f.reply)}</textarea><button class="btn small" data-act="dz-reply">Leer la respuesta de Claude</button>` : ''}
+      <p class="qh sm">Tipo de preguntas</p>
+      <div class="chips">${P.EXAM_FORMATS.map(([k, l]) => { const w = f.formats[k] || 0; return `<button class="schip" data-act="dz-fmt" data-v="${k}" aria-pressed="${!!w}">${l}${w && hasW ? ` · ${w} %` : ''}</button>`; }).join('')}</div>
+      <p class="qh sm">¿Puedes llevar apuntes?</p>
+      <div class="seg" role="group">${P.OPEN_BOOK.map(([k, l]) => `<button data-act="dz-open" data-v="${k}" aria-pressed="${f.open === k}">${l}</button>`).join('')}</div>
+      <div class="row inrow"><span class="rl">Los fallos restan<small>En el tipo test</small></span><label class="switch"><input type="checkbox" data-dzb="penalty" ${f.penalty ? 'checked' : ''}><i></i></label></div>
+      <div class="row inrow"><span class="rl">Tengo exámenes de otros años<small>Te pondré un simulacro al empezar los días de repaso</small></span><label class="switch"><input type="checkbox" data-dzb="past" ${f.past ? 'checked' : ''}><i></i></label></div>
+      ${Object.keys(f.formats).length ? `<p class="fhint">${esc(examSummary(exam))}</p>` : '<p class="fhint">Sin marcar nada, supongo lo típico de una asignatura ' + St.KINDS.find(k => k[0] === sj.kind)[1].toLowerCase() + '.</p>'}</div>
+    <div class="card dz"><b class="ct">Lo que quiero hacer sí o sí</b><p class="mut small">Nunca lo quitaré, aunque falte tiempo. Lo demás lo elijo yo con tus favoritas: ${state.profile.likes.map(k => St.ACT[k]?.name.toLowerCase()).filter(Boolean).join(', ') || 'ninguna'}.</p>
+      <div class="chips">${St.ACTIVITIES.filter(a => !['lectura', 'repasar'].includes(a.k)).map(a => { const on = f.must.includes(a.k); return `<button class="schip pass${on ? ' on' : ''}" data-act="dz-must" data-v="${a.k}" aria-pressed="${on}">${on ? '✓ ' : ''}${a.e} ${esc(a.name)}</button>`; }).join('')}</div></div>
+    <div class="card dz"><b class="ct">Fechas</b>
+      <div class="two"><label class="field" style="margin-top:0"><span>Empiezo el</span><input class="inp" type="date" data-dz="start" value="${esc(f.start || '')}" ${ex ? `max="${esc(ex.date)}"` : ''}></label>
+      <label class="field" style="margin-top:0"><span>Termino las vueltas</span><input class="inp" type="date" data-dz="end" value="${esc(f.end || '')}" ${ex ? `max="${esc(ex.date)}"` : ''}></label></div>
+      <div class="row inrow"><span class="rl">Días solo para repasar<small>Justo antes del examen</small></span><div class="stepper"><button data-act="dz-rd" data-d="-1" aria-label="menos">−</button><b>${f.reviewDays}</b><button data-act="dz-rd" data-d="1" aria-label="más">+</button></div></div></div>
+    <div class="actions"><button class="btn sec" data-act="close">Cancelar</button><button class="btn" data-act="dz-make" ${ex ? '' : 'disabled'}>Crear mi plan</button></div>
+    ${ex ? '' : '<p class="hint center">Añade antes la fecha del examen.</p>'}`);
+}
+function designResult(sj, ex) {
+  const f = ui.sheet, d = f.result, inf = d.info || {};
+  const passes = d.steps;
+  const firstDays = [];
+  if (d.agenda) for (const day of [...d.agenda.byDay.keys()].sort((a, b) => a - b)) {
+    const l = d.agenda.byDay.get(day).filter(k => k.sid === sj.id);
+    if (!l.length) continue;
+    firstDays.push(`<div class="tlday"><span class="tld"><b>${parts(SR.fromDay(day))[2]}</b><small>${day === SR.toDay(today) ? 'hoy' : DSHORT[SR.weekday(day)]}</small></span><div class="tlt">${l.map(k => k.kind === 'mock' ? '<span class="tchip k-final"><em>Simulacro</em>📝 Examen</span>' : `<span class="tchip k-${k.kind}"><em>${esc(k.kind === 'pass' ? (d.passes.find(v => v.id === k.passId)?.name || '') : k.kind === 'final' ? 'Repaso final' : 'Repaso')}</em>${esc(S.topicOf(state, k.tid)?.name || '')}</span>`).join('')}</div></div>`);
+    if (firstDays.length >= 4) break;
+  }
+  // nombres de los pasos ya existentes (id real) en la vista previa
+  const lost = S.lostTicks(state, sj.id, passes);
+  openSheet(`<h2>Tu plan para ${esc(sj.name)}</h2><p class="sub">${esc(examSummary({ formats: f.formats, open: f.open, penalty: f.penalty, past: f.past })) || 'Sin formato marcado: supongo lo típico'}${ex ? ` · examen ${dshort(ex.date)}` : ''}</p>
+    <div class="card"><b class="ct">Tus vueltas con cada tema</b>
+      <ol class="dsteps">${passes.map((k, i) => { const a = St.ACT[k]; return `<li><span class="dsn">${k === 'repasar' ? '🔁' : `V${i + 1}`}</span><span class="dst"><b>${a.e} ${esc(St.stepName(d, k))}${d.core.includes(k) && f.must.includes(k) ? ' <em class="mustt">sí o sí</em>' : ''}</b><small>${esc(d.why[k] || '')}</small><i class="ev ev-${a.ev}">${St.EV_LABEL[a.ev]}</i></span></li>`; }).join('')}</ol>
+      ${d.dropped.length ? `<p class="warnp">No da tiempo a todo: he quitado ${d.dropped.map(k => esc(St.ACT[k].name.toLowerCase())).join(', ')}.</p>` : ''}
+      ${d.unused.length ? `<p class="mut small">No he puesto ${d.unused.map(k => esc(St.ACT[k].name.toLowerCase())).join(', ')} como vuelta: puedes usarlas dentro de otra (por ejemplo, en los repasos). Si las quieres sí o sí, márcalas.</p>` : ''}</div>
+    <div class="card plansum">${inf.tooLate ? '<p class="warnp">Con esos días de repaso ya no queda tiempo para vueltas.</p>' : `<div class="psrow"><i class="ps-v" style="--c:${esc(sj.color)}"></i><span><b>Vueltas</b> del ${dshort(inf.start)} al ${dshort(inf.studyEnd || inf.start)}${inf.finish ? ` · terminas el ${dshort(inf.finish)}` : ''}</span></div>`}
+      ${f.reviewDays ? `<div class="psrow"><i class="ps-r" style="--c:${esc(sj.color)}"></i><span><b>Solo repaso</b> desde el ${dshort(inf.windowStart)}</span></div>` : ''}
+      ${inf.style === 'escalonado' && !inf.tooLate ? `<p class="mut small">Separación entre vueltas: <b>${pct(inf.f)}</b> de la ideal${inf.f < 0.5 ? '. Es bastante apretado: si puedes, empieza antes o quita alguna vuelta' : ''}.</p>` : ''}
+      ${inf.overflow?.length ? `<p class="warnp"><b>Aun así no caben ${inf.overflow.length} vueltas.</b> Empieza antes, deja menos días de repaso, desmarca algo de «sí o sí» o sube las tareas al día en Ajustes.</p>` : ''}</div>
+    ${firstDays.length ? `<h3 class="qh sm">Así empezarías</h3><div class="card tline" style="--c:${esc(sj.color)}">${firstDays.join('')}</div>` : ''}
+    ${lost ? `<p class="hint">Ojo: ${lost} tema${lost === 1 ? '' : 's'} tienen marcados pasos que desaparecen; esas marcas se borrarán.</p>` : ''}
+    <div class="actions"><button class="btn sec" data-act="dz-back">Cambiar</button><button class="btn" data-act="dz-apply">Usar este plan</button></div>
+    <p class="hint center">Luego puedes retocar las vueltas en Editar.</p>`);
+}
+function dzOpts() { const f = ui.sheet; return { exam: { formats: f.formats, open: f.open, penalty: f.penalty, past: f.past, notes: f.notes }, must: f.must, start: f.start || today, end: f.end || null, reviewDays: f.reviewDays }; }
+
+/* --- simulacro --- */
+function mockSheet(sid) {
+  const sj = subjOf(sid);
+  ui.sheet = { kind: 'mock', id: sid, grade: '' };
+  const open = sj.plan?.exam?.open;
+  let plannedDay = null; for (const [, l] of ui.agenda?.byDay || []) for (const k of l) if (k.kind === 'mock' && k.sid === sid) plannedDay = k.day;
+  const early = plannedDay != null && plannedDay > SR.toDay(today) + 7;
+  ui.sheet.early = early;
+  openSheet(`<h2>Simulacro de examen</h2><p class="sub">${esc(sj.name)}${plannedDay != null ? ` · previsto ${rel(SR.fromDay(plannedDay))}` : ''}</p>
+    ${early ? `<p class="mut small">Falta bastante para el examen: si lo haces ahora cuenta como práctica y el simulacro final <b>sigue en el plan</b>, porque el que más se parece al de verdad es el que haces con todo el temario visto.</p>` : ''}
+    <div class="tipbox">${icon('spark', 18)}<span>Coge un examen de otro año y hazlo <b>como si fuera el de verdad</b>: con el tiempo real y ${open === 'si' ? 'solo con los apuntes que te dejen llevar' : open === 'formulario' ? 'solo con el formulario' : 'sin apuntes'}. Al corregirlo, apunta por qué fallaste cada pregunta: no lo sabía, lo confundí con otra cosa, leí mal o me faltó tiempo. Lo que salga, repásalo primero.</span></div>
+    <label class="field"><span>Nota (opcional)</span><input class="inp" inputmode="decimal" data-sheet="grade" placeholder="Sobre 10"></label>
+    <div class="actions"><button class="btn sec" data-act="close">Ahora no</button><button class="btn" data-act="mock-done" data-id="${sid}">Hecho</button></div>`);
 }
 
 /* --- pestaña Clases --- */
@@ -1602,6 +1694,41 @@ async function onClick(ev) {
     case 'study-topic': { const t = S.topicOf(state, id); ui.study = newStudy({ subjectId: t.subjectId, picks: { [id]: null } }); return studySheet(); }
     case 'review': return reviewSheet(id);
     case 'task': return reviewSheet(id, b.dataset.p || null);
+    case 'mock': return mockSheet(id);
+    case 'mock-done': { const g = String(ui.sheet?.grade || '').replace(',', '.'); S.markMock(state, id, today, g === '' ? null : Number(g)); const early = ui.sheet?.early; closeSheet(); return commit(early ? 'Anotado como práctica; el final sigue en el plan' : 'Simulacro hecho 💪'); }
+    case 'design': return designSheet(id);
+    case 'dz-fmt': { const fm = ui.sheet.formats, k = b.dataset.v; if (fm[k]) delete fm[k]; else fm[k] = 1; return designSheet(ui.sheet.id, true); }
+    case 'dz-open': ui.sheet.open = b.dataset.v; return designSheet(ui.sheet.id, true);
+    case 'dz-must': { const a = ui.sheet.must, i = a.indexOf(b.dataset.v); if (i >= 0) a.splice(i, 1); else a.push(b.dataset.v); return designSheet(ui.sheet.id, true); }
+    case 'dz-rd': ui.sheet.reviewDays = Math.max(0, Math.min(21, ui.sheet.reviewDays + Number(b.dataset.d))); return designSheet(ui.sheet.id, true);
+    case 'dz-read': {
+      const r = St.readExamText(ui.sheet.notes);
+      if (!Object.keys(r.formats).length && r.open === 'no' && !r.penalty && !r.past) { toast('No he reconocido nada: marca las opciones a mano o usa el prompt para Claude'); return; }
+      Object.assign(ui.sheet, { formats: Object.keys(r.formats).length ? r.formats : ui.sheet.formats, open: r.open, penalty: r.penalty, past: r.past || ui.sheet.past });
+      designSheet(ui.sheet.id, true); toast('He marcado lo que he entendido: revísalo'); return;
+    }
+    case 'dz-prompt': ui.sheet.claude = true; await copyText(St.examPrompt(subjOf(ui.sheet.id).name, ui.sheet.notes), 'Prompt copiado: pégalo en Claude con la guía docente'); if (ui.sheet?.kind === 'design') designSheet(ui.sheet.id, true); return;
+    case 'dz-reply': {
+      const r = St.parseExamReply(ui.sheet.reply);
+      if (!Object.keys(r.formats).length && r.open == null) { toast('No encuentro líneas como «TEST: 60»'); return; }
+      ui.sheet.formats = r.formats; if (r.open) ui.sheet.open = r.open; if (r.penalty != null) ui.sheet.penalty = r.penalty;
+      if (r.summary) ui.sheet.notes = (ui.sheet.notes ? ui.sheet.notes + '\n' : '') + 'Claude: ' + r.summary;
+      designSheet(ui.sheet.id, true); toast('Leído: revísalo'); return;
+    }
+    case 'dz-make': {
+      const o = dzOpts(), ex = S.activeExams(state).find(e => e.subjectId === ui.sheet.id && e.date >= today);
+      if (o.end && ex && o.end >= ex.date) { toast('Las vueltas tienen que acabar antes del examen'); return; }
+      if (o.end && o.end < o.start) { toast('La fecha de fin es anterior a la de inicio'); return; }
+      ui.sheet.result = S.designPlanFor(state, ui.sheet.id, o, today); ui.sheet.view = 'result'; return designSheet(ui.sheet.id, true);
+    }
+    case 'dz-back': ui.sheet.view = 'form'; return designSheet(ui.sheet.id, true);
+    case 'dz-apply': {
+      const sid = ui.sheet.id, d = ui.sheet.result;
+      const lost = S.lostTicks(state, sid, d.steps);
+      if (lost && !confirm(`Se borrarán las marcas de pasos que desaparecen en ${lost} tema${lost === 1 ? '' : 's'}. ¿Seguir?`)) return;
+      S.applyDesign(state, sid, d, dzOpts()); closeSheet(); ui.subTab = 'plan';
+      return commit('Plan creado: mira «Día a día»');
+    }
     /* plan */
     case 'plan-create': S.savePlan(state, id, { start: today }); return commit('Plan creado');
     case 'plan-off': if (!confirm('¿Quitar el plan? Tus temas y repasos no se borran.')) return; S.savePlan(state, id, { start: null }); return commit('Plan quitado');
@@ -1812,6 +1939,8 @@ async function onChange(ev) {
     return;
   }
   if (el.dataset.plan === 'start') { if (!el.value) return render(); S.savePlan(state, el.dataset.id, { start: el.value }); return commit('Plan recalculado'); }
+  if (el.dataset.plan === 'end') { S.savePlan(state, el.dataset.id, { end: el.value || null }); return commit('Plan recalculado'); }
+  if (el.dataset.dz && ui.sheet?.kind === 'design') { ui.sheet[el.dataset.dz] = el.value || null; return; }
   if (el.dataset.term) { state.term[el.dataset.term] = el.value || null; return commit(); }
   if (el.dataset.study === 'date' && ui.study) { ui.study.date = el.value > today ? today : el.value || today; ui.study.picks = Object.fromEntries(Object.keys(ui.study.picks).map(k => [k, null])); return studySheet(); }
   if (el.hasAttribute('data-srs-steps')) {
@@ -1820,6 +1949,7 @@ async function onChange(ev) {
     state.settings.srs = SR.normalizeSrs({ ...state.settings.srs, steps });
     return commit(`Intervalos: ${state.settings.srs.steps.join(', ')} días`);
   }
+  if (el.dataset.dzb && ui.sheet?.kind === 'design') { ui.sheet[el.dataset.dzb] = el.checked; return; }
   if (el.dataset.srsBool) { state.settings.srs = SR.normalizeSrs({ ...state.settings.srs, [el.dataset.srsBool]: el.checked }); return commit('Repasos recalculados'); }
   if (el.dataset.srsNum) {
     const [k, sub] = el.dataset.srsNum.split('.');
