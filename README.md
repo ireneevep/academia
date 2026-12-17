@@ -6,6 +6,15 @@ Es una web estática (PWA): no necesita servidor ni base de datos. Se instala en
 
 Esta es la **v3 «local primero»**: fases 1–6 del PRD (datos, motor, agenda, progreso y repasos), más fases automáticas, medición de tu ritmo por asignatura, check-in diario con técnicas de estudio adaptadas, prompts para Claude, jardín, estadísticas, pomodoro, calendarios de horas y curva del olvido. La sincronización con Supabase queda para después. La app no llama a ninguna IA: prepara los prompts para que los pegues tú en Claude con tus apuntes.
 
+## Novedades de la v3.1
+
+| Cambio | Cómo funciona |
+|---|---|
+| **Margen del 10 %** | El margen de seguridad pasa a ser un 10 % fijo (antes subía con la nota objetivo: 16 % con un 7, 22 % con un 9). Se cambia en Ajustes → Reparto diario (0–25 %). |
+| **Cada tema a su ritmo** | Por defecto, los temas de una asignatura ya no avanzan a la par: el tema que va delante sigue por sus fases (esquemas, ejercicios…) mientras el siguiente empieza a leerse, y si es posible se combinan fases distintas el mismo día. «Por vueltas» (leer todo, luego esquematizar todo…) sigue como opción en el editor. Las horas totales y la viabilidad no cambian: solo el orden. |
+| **Más fluida** | La animación de entrada solo se ve al cambiar de pantalla (antes se repetía con cada toque), las hojas no saltan arriba al valorar, se cierran con animación, y los botones responden al toque en iOS. |
+| **Barra de pestañas estilo iOS** | Cápsula de cristal translúcido con iconos de contorno que se rellenan al seleccionarlos, una burbuja que se desliza a la pestaña activa y un botón circular de sesión junto a la barra. |
+
 ## Novedades de la v3
 
 | Novedad | Cómo funciona |
@@ -56,7 +65,7 @@ Usa la forma de potencia del algoritmo FSRS v4, R(t) = 1 / (1 + t / 9S), donde S
 | Parte | Qué hace |
 |---|---|
 | **Exámenes y temas** | Asignatura, fecha, tipo (test, desarrollo, ejercicios, casos, mixto), nota objetivo, importancia, dificultad y días de repaso final. Temas pegando una lista («Tema 1. Fotosíntesis — 23 págs»), con su dificultad, importancia y estado inicial (qué vueltas ya están hechas). |
-| **Motor de horas** | Horas por fase (comprensión, esquemas, memorización, ejercicios prácticos y repasos espaciados de teoría y de ejercicios), más el repaso final y un margen de seguridad. Las fórmulas son las del PRD: el ejemplo de 150 páginas da 117,5 h, y 141 h con nota 9. |
+| **Motor de horas** | Horas por fase (comprensión, esquemas, memorización, ejercicios prácticos y repasos espaciados de teoría y de ejercicios), más el repaso final y un margen de seguridad. Las fórmulas son las del PRD: el ejemplo de 150 páginas da 101,25 h de trabajo; con el margen del 10 %, 111,4 h (127 h con nota 9). |
 | **Viabilidad** | Prueba de carga por plazos (primero el plazo más cercano) más una simulación día a día. Clasifica el plan en **Viable**, **Exigente** o **Inviable**, con números. Nunca recorta trabajo en silencio. |
 | **Alternativas** | Añadir horas (búsqueda binaria), añadir días, menos días de repaso final, bajar la nota o reducir la profundidad en los temas de importancia baja. Cada una se calcula volviendo a ejecutar el motor y solo se aplica si la eliges. |
 | **Agenda** | Hoy (línea de tiempo y tira de días), Agenda (semana y mes), Progreso y Asignatura. Cada tarea explica por qué va ese día y de dónde salen sus minutos. |

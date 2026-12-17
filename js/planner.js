@@ -3,7 +3,7 @@
    Recibe los datos y la fecha «hoy» y devuelve estimaciones, viabilidad y agenda.
    Los mismos datos producen siempre la misma agenda. */
 
-export const ENGINE_VERSION = '3.0.0';
+export const ENGINE_VERSION = '3.1.0';
 
 /* ------------------------------------------------------------------ fechas */
 const MS_DAY = 86400000;
@@ -66,7 +66,8 @@ export const DEFAULT_SETTINGS = {
   round: 15,
   maxTask: 90,
   mix: 0.7,
-  errorMinutes: 60
+  errorMinutes: 60,
+  margin: 0.10
 };
 
 /* ------------------------------------------------------------- utilidades */
@@ -91,7 +92,7 @@ export function gradeParams(G) {
     m: 1 + 0.5 * a,
     n: 1 + Math.round(3 * a + 1e-9),
     S: 1 + Math.round(2 * a + 1e-9),
-    beta: 0.10 + 0.15 * a,
+    beta: DEFAULT_SETTINGS.margin, // margen de seguridad: 10 % por defecto (ajustable)
     minMastery: 0.60 + 0.30 * a
   };
 }
@@ -243,6 +244,8 @@ function doneUnits(topic, prog, f, pos, amount) {
 /** Horas de un examen, desglosadas por tema y fase. Minutos enteros. */
 export function estimateExam(input, exam, opts = {}) {
   const g = gradeParams(exam.target);
+  const mg = Number(input.settings?.margin);
+  if (Number.isFinite(mg) && mg >= 0) g.beta = clamp(mg, 0, 0.5);
   const fx = examFactors(exam);
   const progress = input.progress || {};
   const eprog = (input.examProgress || {})[exam.id] || {};
@@ -742,7 +745,8 @@ function fillExam(st, x, d, budget, emit, dayCtx) {
   };
   const earliestPending = () => { for (const f of SEQ_PHASES) if (x.topics.some(t => t.phm[f]?.rem > 0)) return f; return 0; };
   const nextReady = f => { for (const g of SEQ_PHASES) if (g > f && streamNext(g)) return g; return 0; };
-  const phaseFill = amount => {
+  // «por vueltas»: primero la fase más atrasada de todos los temas (70 %) y algo de la siguiente (30 %)
+  const phaseFillPasses = amount => {
     if (amount <= EPS) return 0;
     const f = earliestPending(); if (!f) return 0;
     const nxt = nextReady(f);
@@ -756,6 +760,41 @@ function fillExam(st, x, d, budget, emit, dayCtx) {
     }
     return used;
   };
+  // «por temas» (por defecto): cada tema avanza a su ritmo por sus fases. El tema que va delante
+  // se lleva la mayor parte del día y el siguiente arranca en paralelo, mejor si está en otra fase
+  // (p. ej. ejercicios de un tema y lectura de otro el mismo día).
+  const curPh = tp => tp.ph.find(p => p.rem > 0) || null;
+  const consumeTopic = (tp, amount) => {
+    let used = 0;
+    for (let guard = 0; guard < 8 && amount - used > EPS; guard++) {
+      const ph = curPh(tp); if (!ph) break;
+      const before = ph.total - ph.rem;
+      const crumbOk = ph.rem - (amount - used) > 0 && ph.rem - (amount - used) < S.minBlock;
+      const m = take(ph, crumbOk ? Infinity : amount - used);
+      if (m <= 0) break;
+      used += m;
+      if (ph.firstDay == null) ph.firstDay = d;
+      emit({ kind: 'phase', x, tp, phase: ph.phase, minutes: m, from: before, to: before + m, late: d >= x.P, finish: ph.rem <= 0 });
+      if (ph.rem <= 0) {
+        ph.doneDay = d;
+        if (seqDone(tp)) { tp.memDay = d; genReviews(x, tp, d, st.T); }
+      }
+    }
+    return used;
+  };
+  const phaseFillTopics = amount => {
+    if (amount <= EPS) return 0;
+    const list = x.order.map(i => x.topics[i]).filter(tp => curPh(tp));
+    if (!list.length) return 0;
+    const lead = list[0];
+    const second = list.slice(1).find(tp => curPh(tp).phase !== curPh(lead).phase) || list[1];
+    const a2 = second && amount >= 2 * S.minBlock ? Math.max(S.minBlock, Math.floor(amount * (1 - S.mix) / S.round + EPS) * S.round) : 0;
+    let used = consumeTopic(lead, amount - a2);
+    if (second) used += consumeTopic(second, amount - used);
+    for (const tp of list) { if (amount - used <= EPS) break; used += consumeTopic(tp, amount - used); }
+    return used;
+  };
+  const phaseFill = x.exam.flow === 'vueltas' ? phaseFillPasses : phaseFillTopics;
 
   if (d >= x.P && w13(x) > 0) phaseFill(left);
   // lo imprescindible de hoy (planificación hacia atrás)

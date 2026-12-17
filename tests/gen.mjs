@@ -36,6 +36,7 @@ export function randomInput(seed) {
   const PH = [[1, 2, 3, 4], [1, 2, 5, 6], [1, 2, 3, 4, 5, 6], [1, 5, 6], [1, 2, 3], [2, 3, 4], [1, 2, 5]];
   for (const e of exams) {
     if (r2() < 0.35) e.phases = pick(r2, PH);
+    if (r2() < 0.3) e.flow = 'vueltas';
     const span = P.toDay(e.date) - P.toDay(today);
     if (r2() < 0.25) e.startDate = P.addDays(today, int(r2, 0, Math.max(0, Math.floor(span / 3))));
     if (r2() < 0.25) { e.finishDate = P.addDays(e.date, -int(r2, 1, Math.max(1, Math.min(10, Math.floor(span / 3))))); }

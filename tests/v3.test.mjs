@@ -115,3 +115,25 @@ test('jardín: especie fija por examen y etapas', () => {
   assert.deepEqual([null, 0, 2, 4].map(G.thirstOf), ['seed', 'fresh', 'thirsty', 'wilted']);
   for (const sp of G.SPECIES) for (let st = 0; st <= 5; st++) assert.match(G.plantSVG({ species: sp.k, stage: st }), /^<svg/);
 });
+
+test('por temas: cada tema avanza a su ritmo (lectura de uno y ejercicios de otro el mismo día)', () => {
+  const mk = flow => ({
+    today: '2027-01-04', subjects: [{ id: 's', name: 'Bioestadística' }],
+    exams: [{ id: 'e', subjectId: 's', date: '2027-02-15', type: 'ejercicios', target: 7, importance: 'media', difficulty: 'media', finalReviewDays: 5, flow }],
+    topics: [1, 2, 3, 4, 5].map(i => ({ id: 't' + i, examId: 'e', name: 'Tema ' + i, amount: 12, exercises: 10, unit: 'pages', position: i })),
+    availability: { weekly: [3, 3, 3, 3, 3, 3, 3], overrides: {} }
+  });
+  const firstDay = (plan, pred) => plan.tasks.filter(pred).map(t => t.date).sort()[0];
+  const topicsPlan = P.plan(mk(undefined)), passes = P.plan(mk('vueltas'));
+  const lastRead = p => p.tasks.filter(t => t.kind === 'phase' && t.phase === 1).map(t => t.date).sort().pop();
+  // por temas, los ejercicios del primer tema empiezan antes de terminar de leer todo el temario
+  assert.ok(firstDay(topicsPlan, t => t.kind === 'phase' && t.phase === 5) < lastRead(topicsPlan));
+  // y algún día mezcla lectura de un tema con ejercicios de otro
+  const days = new Map();
+  for (const t of topicsPlan.tasks.filter(t => t.kind === 'phase')) days.set(t.date, (days.get(t.date) || []).concat(t));
+  assert.ok([...days.values()].some(l => l.some(t => t.phase === 1) && l.some(t => t.phase === 5) && new Set(l.map(t => t.topicId)).size > 1));
+  // por vueltas, los ejercicios llegan más tarde
+  assert.ok(firstDay(passes, t => t.kind === 'phase' && t.phase === 5) > firstDay(topicsPlan, t => t.kind === 'phase' && t.phase === 5));
+  // mismas horas en los dos modos
+  assert.equal(topicsPlan.estimates[0].total, passes.estimates[0].total);
+});

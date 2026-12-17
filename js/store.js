@@ -15,7 +15,7 @@ export function todayISO(now = new Date()) {
 export const uid = (p = '') => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
 export const DEFAULT_APP_SETTINGS = {
-  maxSubjectsPerDay: 3, minBlock: 30, maxShare: 0.6, autoSpeed: false,
+  maxSubjectsPerDay: 3, minBlock: 30, maxShare: 0.6, autoSpeed: false, margin: 0.10,
   heat: [3, 5, 8],              // umbrales (h) del calendario de horas
   dayStart: '09:00',            // hora orientativa de la primera tarea
   pomo: { work: 25, brk: 5, long: 15, every: 4 }
@@ -138,7 +138,7 @@ export function engineInput(s, today) {
     topics: s.topics,
     availability: s.availability,
     speeds: s.speeds,
-    settings: { maxSubjectsPerDay: s.settings.maxSubjectsPerDay, minBlock: s.settings.minBlock, maxShare: s.settings.maxShare },
+    settings: { maxSubjectsPerDay: s.settings.maxSubjectsPerDay, minBlock: s.settings.minBlock, maxShare: s.settings.maxShare, margin: s.settings.margin ?? 0.10 },
     progress: s.progress,
     examProgress: s.examProgress,
     assessments: s.assessments,

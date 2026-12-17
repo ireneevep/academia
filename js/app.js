@@ -4,7 +4,7 @@ import * as S from './store.js';
 import * as C from './coach.js';
 import * as G from './garden.js';
 
-const VERSION = '3.0.0';
+const VERSION = '3.1.0';
 let state = null;
 let today = S.todayISO();
 const ui = {
@@ -74,6 +74,7 @@ async function init() {
   await S.save(state);
   render();
   document.addEventListener('click', onClick);
+  document.addEventListener('touchstart', () => {}, { passive: true }); // activa :active en iOS (respuesta visual al toque)
   document.addEventListener('input', onInput);
   document.addEventListener('change', onChange);
   document.addEventListener('pointermove', onChartPointer, { passive: true });
@@ -137,9 +138,12 @@ function setTop(title, { back = false, actions = '' } = {}) {
   $('#topAct').innerHTML = actions;
   $('#top').classList.toggle('sub', back);
   document.body.classList.toggle('sub', back || ui.view === 'onb');
-  for (const b of document.querySelectorAll('.tabs button')) {
+  const tabs = [...document.querySelectorAll('.tabs button')];
+  for (const b of tabs) {
     if (b.dataset.tab === ui.view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
+  const i = tabs.findIndex(b => b.dataset.tab === ui.view);
+  if (i >= 0) $('#tabs').style.setProperty('--i', i);
 }
 
 function render() {
@@ -156,7 +160,12 @@ function render() {
   else if (v === 'editor') html = viewEditor();
   else if (v === 'ajustes') html = viewAjustes();
   main.innerHTML = html;
-  $('#fab').hidden = !(v === 'hoy' && S.activeExams(state).length) || !!state.timer;
+  const fab = v === 'hoy' && S.activeExams(state).length && !state.timer;
+  $('#dock').classList.toggle('nofab', !fab);
+  $('#fab').tabIndex = fab ? 0 : -1; $('#fab').setAttribute('aria-hidden', String(!fab));
+  // la animación de entrada solo al cambiar de pantalla, no en cada toque
+  if (ui.animate) { main.classList.remove('nav'); void main.offsetWidth; main.classList.add('nav'); ui.animate = false; }
+  else main.classList.remove('nav');
   if (v === 'editor') renderPreview();
 }
 
@@ -164,12 +173,14 @@ function go(view, extra = {}) {
   if (TABS.includes(view)) ui.stack = [];
   else ui.stack.push({ view: ui.view, examId: ui.examId });
   Object.assign(ui, extra, { view });
+  ui.animate = true;
   render();
   scrollTo(0, 0);
 }
 function back() {
   const prev = ui.stack.pop();
   if (prev) Object.assign(ui, prev); else ui.view = 'hoy';
+  ui.animate = true;
   render();
 }
 
@@ -1123,14 +1134,16 @@ function viewEditor() {
     <div class="smh"><b>Fases personalizadas</b><button class="lnk" data-act="phases-auto">Volver a automático</button></div>
     <p class="mut" style="font-size:15px;margin-top:4px">Fases que haces en cada tema. Cada tema puede cambiarlas abajo.</p>
     ${phaseChips(e.phases, 'data-scope="exam"')}
-    <p class="hint" style="margin:8px 4px 0">Ejercicios prácticos y Repasar ejercicios cuentan los ejercicios de cada tema. Los repasos son espaciados: van después de terminar el tema.</p>` : `
+    <p class="hint" style="margin:8px 4px 0">Ejercicios prácticos y Repasar ejercicios cuentan los ejercicios de cada tema. Los repasos son espaciados: van después de terminar el tema.</p>
+    ${flowField(e)}` : `
     <div class="smh"><b>Automático (recomendado)</b><span class="rchip good">auto</span></div>
     <p style="font-size:15px;margin-top:6px">Tú solo indicas las páginas y los ejercicios de cada tema. La app decide qué hacer con cada uno según el tipo de examen (${esc(P.EXAM_TYPES[e.type]?.label.toLowerCase() || '')}):</p>
     <ul class="autoph">
-      <li><b>Solo teoría:</b> ${P.autoPhases({ amount: 1 }, e).map(f => PH_SHORT[f]).join(' → ')}</li>
-      <li><b>Teoría + ejercicios:</b> ${P.autoPhases({ amount: 1, exercises: 1 }, e).map(f => PH_SHORT[f]).join(' → ')}</li>
-      <li><b>Solo ejercicios (boletín):</b> ${P.autoPhases({ exercises: 1 }, e).map(f => PH_SHORT[f]).join(' → ')}</li>
+      <li><b>Solo teoría:</b> ${ordPh(P.autoPhases({ amount: 1 }, e)).map(f => PH_SHORT[f]).join(' → ')}</li>
+      <li><b>Teoría + ejercicios:</b> ${ordPh(P.autoPhases({ amount: 1, exercises: 1 }, e)).map(f => PH_SHORT[f]).join(' → ')}</li>
+      <li><b>Solo ejercicios (boletín):</b> ${ordPh(P.autoPhases({ exercises: 1 }, e)).map(f => PH_SHORT[f]).join(' → ')}</li>
     </ul>
+    ${flowField(e)}
     <p class="hint" style="margin:8px 4px 0">Cada tarea del día te sugiere además una técnica con respaldo científico (recuerdo activo, mapas de memoria, flashcards, tests…).</p>
     <button class="btn small sec" style="margin-top:10px" data-act="phases-custom">Personalizar fases</button>`}
   </div>
@@ -1146,6 +1159,13 @@ function viewEditor() {
   <h2 class="sh">Vista previa</h2><div id="preview"></div>
   <div class="actions"><button class="btn wide" data-act="save-exam">Guardar y generar agenda</button>${d.isNew ? '' : `<button class="btn danger wide" data-act="delete-exam" data-id="${e.id}">Eliminar examen</button>`}</div>`;
   return h;
+}
+
+const ordPh = l => P.PHASE_ORDER.filter(f => l.includes(f));
+function flowField(e) {
+  const v = e.flow === 'vueltas' ? 'vueltas' : 'temas';
+  return `<div class="field"><span>Orden de estudio</span><div class="seg" role="group"><button type="button" data-act="seg" data-f="flow" data-v="temas" aria-pressed="${v === 'temas'}">Cada tema a su ritmo</button><button type="button" data-act="seg" data-f="flow" data-v="vueltas" aria-pressed="${v === 'vueltas'}">Por vueltas</button></div></div>
+    <p class="hint" style="margin:6px 4px 0">${v === 'temas' ? 'Los temas no van a la par: un mismo día puedes leer un tema y hacer ejercicios de otro que ya leíste. Así practicas antes y alternas tipos de trabajo.' : 'Primero lees todos los temas, luego esquematizas todos, y así fase a fase (con un poco de la fase siguiente cada día).'}</p>`;
 }
 
 function initOptions(t, e) {
@@ -1260,7 +1280,8 @@ function viewAjustes() {
     ${stepRow('Máx. asignaturas por día', 'maxSubjectsPerDay', 1, st.maxSubjectsPerDay)}
     ${stepRow('Bloque mínimo', 'minBlock', 15, `${st.minBlock} min`)}
     ${stepRow('Máx. de una asignatura al día', 'maxShare', 0.1, `${Math.round(st.maxShare * 100)} %`)}
-  </div><p class="hint">El tope por asignatura no se aplica en su ventana de repaso final ni si es la única con trabajo.</p>`;
+    ${stepRow('Margen de seguridad', 'margin', 0.05, `${Math.round((st.margin ?? 0.1) * 100)} %`)}
+  </div><p class="hint">El tope por asignatura no se aplica en su ventana de repaso final ni si es la única con trabajo. El margen es tiempo extra sobre lo calculado para imprevistos (días malos, temas que cuestan más); 10 % por defecto.</p>`;
   h += `<h2 class="sh">Copia de seguridad</h2><div class="list">
     <button class="row" data-act="export"><span class="rl">Guardar copia en Archivos<small>Un archivo JSON con todos tus datos</small></span><span class="chev">${chev(1)}</span></button>
     <label class="row" style="cursor:pointer"><span class="rl">Restaurar copia<small>Sustituye los datos de este dispositivo</small></span><input type="file" accept="application/json,.json" data-act="import" hidden><span class="chev">${chev(1)}</span></label>
@@ -1308,12 +1329,27 @@ function viewOnboarding() {
 }
 
 /* --------------------------------------------------------------- HOJAS */
+let sheetKind = null, sheetTimer = null;
 function openSheet(html) {
-  $('#sheetBody').innerHTML = `<div class="grab"></div>` + html;
-  $('#sheet').hidden = false;
-  $('#sheetBody').scrollTop = 0;
+  const wrap = $('#sheet'), body = $('#sheetBody');
+  clearTimeout(sheetTimer);
+  const closing = wrap.classList.contains('closing');
+  wrap.classList.remove('closing');
+  // si la hoja ya está abierta y es la misma (p. ej. al valorar), se queda donde estabas
+  const same = !wrap.hidden && !closing && sheetKind === (ui.sheet?.kind ?? null);
+  const y = body.scrollTop;
+  body.innerHTML = `<div class="grab"></div>` + html;
+  wrap.hidden = false;
+  body.scrollTop = same ? y : 0;
+  sheetKind = ui.sheet?.kind ?? null;
 }
-function closeSheet() { $('#sheet').hidden = true; $('#sheetBody').innerHTML = ''; ui.sheet = null; }
+function closeSheet() {
+  ui.sheet = null; sheetKind = null;
+  const wrap = $('#sheet');
+  if (wrap.hidden || wrap.classList.contains('closing')) return;
+  wrap.classList.add('closing');
+  sheetTimer = setTimeout(() => { wrap.hidden = true; wrap.classList.remove('closing'); $('#sheetBody').innerHTML = ''; }, 260);
+}
 
 function findTask(id) { return ui.taskIndex.get(id) || state.pinned.find(p => p.id === id) || (state.timer?.task?.id === id ? state.timer.task : null); }
 
@@ -1879,8 +1915,8 @@ function setStep(k, d) {
     for (let j = 1; j < 3; j++) if (h[j] <= h[j - 1]) { if (j > i) h[j] = h[j - 1] + 0.5; else h[j - 1] = Math.max(0.5, h[j] - 0.5); }
     st.heat = h; S.save(state); render(); return;
   }
-  const lim = { maxSubjectsPerDay: [1, 6], minBlock: [15, 90], maxShare: [0.3, 1] }[k];
-  st[k] = Math.round(Math.max(lim[0], Math.min(lim[1], st[k] + d)) * 100) / 100;
+  const lim = { maxSubjectsPerDay: [1, 6], minBlock: [15, 90], maxShare: [0.3, 1], margin: [0, 0.25] }[k];
+  st[k] = Math.round(Math.max(lim[0], Math.min(lim[1], (st[k] ?? 0.1) + d)) * 100) / 100;
   return commit(null, { explain: true });
 }
 

@@ -24,13 +24,13 @@ const sumBy = (arr, f) => arr.reduce((s, x) => s + f(x), 0);
 test('parámetros de la nota objetivo (tabla del PRD)', () => {
   const row = G => { const g = P.gradeParams(G); return [g.m, g.n, g.S, Math.round(g.beta * 100), Math.round(g.minMastery * 100)]; };
   assert.deepEqual(row(5), [1, 1, 1, 10, 60]);
-  assert.deepEqual(row(7), [1.2, 2, 2, 16, 72]);
-  assert.deepEqual(row(9), [1.4, 3, 3, 22, 84]);
-  assert.deepEqual(row(10), [1.5, 4, 3, 25, 90]);
+  assert.deepEqual(row(7), [1.2, 2, 2, 10, 72]);
+  assert.deepEqual(row(9), [1.4, 3, 3, 10, 84]);
+  assert.deepEqual(row(10), [1.5, 4, 3, 10, 90]);
   assert.deepEqual(row(3), row(5), 'notas por debajo de 5 se tratan como 5');
 });
 
-test('escenario: 150 págs., media, nota 7, desarrollo = 117,5 h (cálculo a mano del PRD)', () => {
+test('escenario: 150 págs., media, nota 7, desarrollo = 111,4 h (cálculo a mano del PRD, margen 10 %)', () => {
   const inp = base150();
   const e = P.estimateExam(inp, inp.exams[0]);
   assert.equal(e.byPhase[1], 1800); // 150 / 5 = 30 h
@@ -38,9 +38,13 @@ test('escenario: 150 págs., media, nota 7, desarrollo = 117,5 h (cálculo a man
   assert.equal(e.byPhase[3], 1440); // 150 / 9 × 1,2 × 1,2 = 24 h
   assert.equal(e.byPhase[4], 900);  // 2 × 150 / 20 = 15 h
   assert.equal(e.finalMin, 585);    // 2 × 2 h + 2 h + 150 / 20 / 2 = 9,75 h
-  assert.equal(Math.round(e.total / 6) / 10, 117.5);
+  assert.equal(e.work, 6075);        // 101,25 h de trabajo
+  assert.equal(e.margin, 608);       // + 10 % de margen
+  assert.equal(Math.round(e.total / 6) / 10, 111.4);
   const e9 = P.estimateExam(inp, { ...inp.exams[0], target: 9 });
-  assert.equal(Math.round(e9.total / 60), 141, 'subir a 9 lleva a unas 141 h');
+  assert.equal(Math.round(e9.total / 60), 127, 'subir a 9 lleva a unas 127 h');
+  const m20 = P.estimateExam({ ...inp, settings: { margin: 0.2 } }, inp.exams[0]);
+  assert.equal(m20.margin, 1215, 'el margen se puede cambiar en Ajustes');
 });
 
 test('la velocidad real cambia la comprensión de 30 h a 21,4 h', () => {
