@@ -17,6 +17,7 @@ export const uid = (p = '') => p + Date.now().toString(36) + Math.random().toStr
 
 export const DEFAULT_APP_SETTINGS = {
   maxSubjectsPerDay: 3, minBlock: 30, maxShare: 0.6, autoSpeed: false, margin: 0.10,
+  pacing: 'even',               // 'even': reparte el temario en todo el periodo; 'ahead': llena las horas y adelanta
   heat: [3, 5, 8],              // umbrales (h) del calendario de horas
   dayStart: '09:00',            // hora orientativa de la primera tarea
   pomo: { work: 25, brk: 5, long: 15, every: 4 }
@@ -142,7 +143,7 @@ export function engineInput(s, today) {
     topics: s.topics,
     availability: s.availability,
     speeds: s.speeds,
-    settings: { maxSubjectsPerDay: s.settings.maxSubjectsPerDay, minBlock: s.settings.minBlock, maxShare: s.settings.maxShare, margin: s.settings.margin ?? 0.10 },
+    settings: { maxSubjectsPerDay: s.settings.maxSubjectsPerDay, minBlock: s.settings.minBlock, maxShare: s.settings.maxShare, margin: s.settings.margin ?? 0.10, pacing: s.settings.pacing === 'ahead' ? 'ahead' : 'even' },
     progress: s.progress,
     examProgress: s.examProgress,
     assessments: s.assessments,

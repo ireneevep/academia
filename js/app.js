@@ -6,7 +6,7 @@ import * as G from './garden.js';
 import * as Gr from './grades.js';
 import * as R from './rewards.js';
 
-const VERSION = '3.5.0';
+const VERSION = '3.6.0';
 let state = null;
 let today = S.todayISO();
 const ui = {
@@ -190,12 +190,20 @@ function back() {
 }
 
 /* ---------------------------------------------------------------- piezas */
+const intenseOf = e => (e.eveExclusive === false ? 0 : Math.max(0, Math.min(7, Math.round(Number(e.intenseDays ?? 1)))));
+function pacingNote(plan) {
+  if (plan.pacingFallback) return plan.status === 'inviable'
+    ? `<p>Como no cabe todo, el plan adelanta todo lo posible en vez de repartir.</p>`
+    : `<p>Repartiendo a ritmo constante no llegabas a todo (suele pasar con más asignaturas a la vez que el máximo por día). Este plan adelanta todo lo posible.</p>`;
+  if (plan.paceBoost > 1) return `<p>Para llegar a tiempo, el reparto va un ${Math.round((plan.paceBoost - 1) * 100)} % más rápido que el ritmo justo.</p>`;
+  return '';
+}
 function statusCard(plan, { compact = false } = {}) {
   if (!plan || !plan.estimates.length) return '';
   const st = plan.status;
   return `<div class="status st-${st}">
     <i class="dot"></i>
-    <div><b>${STATUS[st]}</b><p>${esc(plan.feasibility.message)}</p>${plan.feasibility.binding && st !== 'viable' ? `<p>Corte que más aprieta: ${esc(plan.feasibility.binding.subject)} (${plan.feasibility.binding.kind === 'temario' ? 'fin del temario' : 'examen'} el ${dmed(plan.feasibility.binding.date)})</p>` : ''}</div>
+    <div><b>${STATUS[st]}</b><p>${esc(plan.feasibility.message)}</p>${plan.feasibility.binding && st !== 'viable' ? `<p>Corte que más aprieta: ${esc(plan.feasibility.binding.subject)} (${plan.feasibility.binding.kind === 'temario' ? 'fin del temario' : 'examen'} el ${dmed(plan.feasibility.binding.date)})</p>` : ''}${pacingNote(plan)}</div>
     ${st !== 'viable' && !compact ? `<button class="btn small sec act" data-act="alts">Alternativas</button>` : ''}
   </div>`;
 }
@@ -1130,7 +1138,7 @@ function newDraft(e) {
     };
   }
   return {
-    exam: { id: null, date: P.addDays(today, 28), time: '', type: 'desarrollo', theoryShare: 0.5, target: 7, importance: 'media', difficulty: 'media', finalReviewDays: 5, dailyCapHours: null, eveExclusive: true, eveOtherMin: 90, startDate: '', finishDate: '', phases: null },
+    exam: { id: null, date: P.addDays(today, 28), time: '', type: 'desarrollo', theoryShare: 0.5, target: 7, importance: 'media', difficulty: 'media', finalReviewDays: 5, dailyCapHours: null, eveExclusive: true, intenseDays: 1, eveOtherMin: 90, startDate: '', finishDate: '', phases: null },
     subjectId: null, subjectName: '', color: S.nextColor(state), topics: [], paste: '', isNew: true
   };
 }
@@ -1170,10 +1178,11 @@ function viewEditor() {
     <label class="field" style="margin-top:0"><span>Termino el temario</span><input class="inp" type="date" data-f="finishDate" value="${esc(e.finishDate || '')}" min="${e.startDate || today}" max="${P.addDays(e.date, -1)}"></label></div>
     <p class="hint" style="margin:8px 4px 0">Vacío = desde hoy. Después del día de fin solo hay repasos, simulacros y repaso final${e.finishDate ? ` (${daysBetween(e.finishDate, e.date) - 1} días)` : ''}.</p>
     ${e.finishDate ? '' : `<div class="field"><span>Días de repaso final</span><div class="stepper"><button type="button" data-act="step" data-f="finalReviewDays" data-d="-1">−</button><b>${e.finalReviewDays}</b><button type="button" data-act="step" data-f="finalReviewDays" data-d="1">+</button></div></div>`}
-    <div class="row" style="padding:12px 0 0"><span class="rl">Día anterior exclusivo<small>La víspera, las demás asignaturas suman como máximo ${e.eveOtherMin ?? 90} min</small></span><label class="switch"><input type="checkbox" data-f="eveExclusive" ${e.eveExclusive !== false ? 'checked' : ''}><i></i></label></div>
+    <div class="field"><span>Días de repaso intenso antes del examen</span><div class="stepper"><button type="button" data-act="step" data-f="intenseDays" data-d="-1">−</button><b>${intenseOf(e)}</b><button type="button" data-act="step" data-f="intenseDays" data-d="1">+</button></div></div>
+    <p class="hint" style="margin:6px 4px 0">${intenseOf(e) ? `${intenseOf(e) === 1 ? 'La víspera' : `Los ${intenseOf(e)} días antes del examen`} son casi solo para esta asignatura: las demás suman como máximo ${e.eveOtherMin ?? 90} min al día.` : 'Sin días exclusivos: la víspera se reparte como cualquier otro día.'}</p>
     <details style="margin-top:10px"><summary class="mut" style="font-size:15px">Más opciones</summary>
       <label class="field"><span>Tope diario de esta asignatura (horas, opcional)</span><input class="inp" type="number" inputmode="decimal" min="0" step="0.5" data-f="dailyCapHours" value="${e.dailyCapHours ?? ''}" placeholder="Sin tope"></label>
-      <label class="field"><span>Minutos para otras asignaturas la víspera</span><input class="inp" type="number" inputmode="numeric" min="0" step="15" data-f="eveOtherMin" value="${e.eveOtherMin ?? 90}"></label>
+      <label class="field"><span>Minutos para otras asignaturas en los días intensos</span><input class="inp" type="number" inputmode="numeric" min="0" step="15" data-f="eveOtherMin" value="${e.eveOtherMin ?? 90}"></label>
     </details>
   </div>
   <h2 class="sh">Cómo estudias esta asignatura</h2>
@@ -1329,6 +1338,9 @@ function viewAjustes() {
   h += `<h2 class="sh">Velocidad aprendida</h2><div class="list"><div class="row"><span class="rl">Aplicar sola<small>Si no, te pregunta antes de cambiarla</small></span><label class="switch"><input type="checkbox" data-set="autoSpeed" ${st.autoSpeed ? 'checked' : ''}><i></i></label></div>
     ${props.map((p, i) => `<div class="row"><span class="rl" style="font-size:15px">${proposalText(p)}</span><div class="row-gap"><button class="btn small" data-act="speed-accept" data-i="${i}">Usar</button><button class="btn small sec" data-act="speed-dismiss" data-i="${i}">No</button></div></div>`).join('')}
     ${props.length ? '' : `<div class="row"><span class="rl mut" style="font-size:15px">Sin propuestas: hacen falta al menos 3 h registradas por fase y dificultad, y una diferencia de más del 15 %.</span></div>`}</div>`;
+  const pace = st.pacing === 'ahead' ? 'ahead' : 'even';
+  h += `<h2 class="sh">Ritmo</h2><div class="card"><div class="seg" role="group"><button type="button" data-act="set-pacing" data-v="even" aria-pressed="${pace === 'even'}">Repartido</button><button type="button" data-act="set-pacing" data-v="ahead" aria-pressed="${pace === 'ahead'}">Adelantar</button></div>
+    <p class="hint" style="margin:8px 4px 0">${pace === 'even' ? 'Usa todo el periodo entre «Empiezo a estudiar» y «Termino el temario»: el temario se reparte a ritmo constante, así cada día necesitas menos horas. Tus horas del horario tipo son el máximo, no lo que se llena. Lo que se aprende hacia el final tiene menos repasos espaciados.' : 'Llena tus horas disponibles y acaba el temario cuanto antes. Más horas al día al principio, pero más repasos y más margen al final.'}</p></div>`;
   h += `<h2 class="sh">Reparto diario</h2><div class="list">
     ${stepRow('Máx. asignaturas por día', 'maxSubjectsPerDay', 1, st.maxSubjectsPerDay)}
     ${stepRow('Bloque mínimo', 'minBlock', 15, `${st.minBlock} min`)}
@@ -1933,6 +1945,7 @@ async function onClick(ev) {
       return commit(null);
     }
     case 'set-step': return setStep(b.dataset.k, Number(b.dataset.d));
+    case 'set-pacing': state.settings.pacing = b.dataset.v === 'ahead' ? 'ahead' : 'even'; return commit(null, { explain: true });
     case 'add-override': return daySheetPick();
     case 'pick-day': { const d = $('#pickDate').value; if (!d) return; daySheet(d); return; }
     case 'export': return doExport();
@@ -1945,6 +1958,7 @@ async function onClick(ev) {
     case 'step': {
       const f = b.dataset.f, d = Number(b.dataset.d), e = ui.editor.exam;
       if (f === 'target') e.target = Math.max(0, Math.min(10, (Number(e.target) || 0) + d));
+      if (f === 'intenseDays') { e.intenseDays = Math.max(0, Math.min(7, intenseOf(e) + d)); e.eveExclusive = e.intenseDays > 0; }
       if (f === 'finalReviewDays') e.finalReviewDays = Math.max(0, Math.min(14, (Number(e.finalReviewDays) || 0) + d));
       rerenderEditor(); return;
     }

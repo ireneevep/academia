@@ -6,6 +6,19 @@ Es una web estática (PWA): no necesita servidor ni base de datos. Se instala en
 
 Esta es la **v3 «local primero»**: fases 1–6 del PRD (datos, motor, agenda, progreso y repasos), más fases automáticas, medición de tu ritmo por asignatura, check-in diario con técnicas de estudio adaptadas, prompts para Claude, jardín, estadísticas, pomodoro, calendarios de horas y curva del olvido. La sincronización con Supabase queda para después. La app no llama a ninguna IA: prepara los prompts para que los pegues tú en Claude con tus apuntes.
 
+## Novedades de la v3.6
+
+| Cambio | Qué hace |
+|---|---|
+| **Ritmo «Repartido» (por defecto)** | El temario se reparte a ritmo constante entre «Empiezo a estudiar» y «Termino el temario» (o el inicio del repaso final), en vez de llenar todas tus horas y acabar cuanto antes. Tus horas del horario tipo pasan a ser el máximo, no lo que se llena. Los repasos espaciados se añaden cuando tocan y, desde el día de fin, todo es repaso. |
+| **Ritmo «Adelantar»** | El comportamiento anterior: llena las horas disponibles y acaba antes. Se elige en Ajustes → Ritmo. |
+| **Si repartido no llega** | Primero prueba el mismo reparto un 15–100 % más rápido; si ni así llega a tiempo, usa «Adelantar» y lo avisa en el estado del plan. |
+| **Días de repaso intenso** | En cada examen eliges cuántos días antes (0–7) son casi solo para esa asignatura; las demás suman como máximo los minutos que pongas (90 por defecto). Antes solo existía la víspera. |
+
+En 137 planes aleatorios viables, «Repartido» pide de media ~2,1 h/día durante ~37 días y «Adelantar» ~4 h/día durante ~18 días (mismas horas totales). Hizo falta acelerar el ritmo en ~18 % de ellos y pasar a «Adelantar» en ~12 %, sobre todo con más asignaturas a la vez que el máximo por día. Son planes generados al azar, no datos de uso real.
+
+**Contrapartida:** lo que se aprende al final del periodo tiene menos tiempo para repasos espaciados. El orden de los temas no cambia por esto: los temas de prioridad o dificultad claramente mayor (≥ 20 %) ya van antes, y el resto sigue el orden del temario porque suele haber dependencias entre temas.
+
 ## Novedades de la v3.5
 
 | Cambio | Qué hace |

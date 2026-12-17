@@ -3,7 +3,7 @@
    Recibe los datos y la fecha «hoy» y devuelve estimaciones, viabilidad y agenda.
    Los mismos datos producen siempre la misma agenda. */
 
-export const ENGINE_VERSION = '3.5.0';
+export const ENGINE_VERSION = '3.6.0';
 
 /* ------------------------------------------------------------------ fechas */
 const MS_DAY = 86400000;
@@ -67,7 +67,8 @@ export const DEFAULT_SETTINGS = {
   maxTask: 90,
   mix: 0.7,
   errorMinutes: 60,
-  margin: 0.10
+  margin: 0.10,
+  pacing: 'even'     // 'even': reparte el trabajo a ritmo constante; 'ahead': adelanta usando todas tus horas
 };
 
 /* ------------------------------------------------------------- utilidades */
@@ -410,7 +411,8 @@ function buildState(ctx) {
       color: subj?.color || '#7c6cf0',
       I: EXAM_IMPORTANCE[exam.importance] || 1,
       dailyCap: exam.dailyCapHours > 0 ? Math.round(exam.dailyCapHours * 60) : Infinity,
-      eve: exam.eveExclusive !== false,
+      intense: exam.eveExclusive === false ? 0 : clamp(Math.round(Number(exam.intenseDays ?? 1)), 0, 7),
+      eve: exam.eveExclusive !== false && Number(exam.intenseDays ?? 1) > 0,
       eveOther: exam.eveOtherMin != null ? Number(exam.eveOtherMin) : 90,
       topics: [], sims: [], errs: [], late: 0
     };
@@ -576,14 +578,43 @@ function mandatoryToday(st, d, active) {
   return m;
 }
 
+/** Días de repaso intenso antes del examen: solo esa asignatura (las demás, como mucho eveOther min). */
+export const inIntense = (x, d) => x.eve && x.intense > 0 && d >= x.E - x.intense && d < x.E;
+/** Repasos espaciados que ya tocan (o están atrasados) ese día. */
+function dueReviews(x, d) {
+  let a = 0;
+  for (const t of x.topics) for (const r of t.reviews) {
+    if (r.rem <= 0 || r.hard > d) continue;
+    if (r.due <= d) a += r.rem;
+    else if (r.release <= d) a += r.rem / (r.due - d + 1); // los que se pueden adelantar, repartidos hasta su fecha
+  }
+  return a;
+}
+
 function usefulDays(st, a, b) { let n = 0; for (let d = a; d < b; d++) { const i = d - st.T; if (i >= 0 && i < st.H && st.cap[i] > 0) n++; } return n; }
 
-function paceToday(st, x, d) {
+/** Días útiles para un examen: los días intensos de otro examen solo cuentan en parte (allí x tiene como mucho eveOther min). */
+function usefulDaysFor(st, x, a, b) {
+  let n = 0;
+  for (let d = a; d < b; d++) {
+    const i = d - st.T; if (i < 0 || i >= st.H || !(st.cap[i] > 0)) continue;
+    const others = st.exs.filter(y => y !== x && inIntense(y, d));
+    n += others.length && !inIntense(x, d) ? Math.min(1, Math.min(...others.map(y => y.eveOther)) / st.cap[i]) : 1;
+  }
+  return n;
+}
+
+function paceToday(st, x, d, parts = false) {
   const a = w13(x), b = wFin(x);
-  const dp = usefulDays(st, d, x.P), de = usefulDays(st, d, x.E);
-  const r1 = a > 0 ? (dp > 0 ? a / dp : a) : 0;
-  const r2 = a + b > 0 ? (de > 0 ? (a + b) / de : a + b) : 0;
-  return Math.max(r1, r2);
+  const dp = usefulDaysFor(st, x, d, x.P), de = usefulDaysFor(st, x, d, x.E);
+  // repartido: acaba un poco antes del plazo (≈10 % de los días) para absorber redondeos y el orden de las fases
+  //            en la ventana final, el repaso se reparte hasta la víspera (sin adelanto)
+  const boost = st.settings.paceBoost || 1;
+  const k = st.settings.pacing === 'ahead' ? 1 : 0.9 / boost;
+  const kE = st.settings.pacing === 'ahead' ? 1 : (d >= x.Wst ? 1 : 0.9) / boost;
+  const r1 = a > 0 ? (dp > 0 ? a / Math.max(1, dp * k) : a) : 0;
+  const r2 = a + b > 0 ? (de > 0 ? (a + b) / Math.max(1, de * kE) : a + b) : 0;
+  return parts ? { r1, r2 } : Math.max(r1, r2);
 }
 
 /* reparto proporcional con topes (water-filling) */
@@ -604,16 +635,23 @@ function waterFill(items, amount, weight, room) {
 function allocateDay(st, d, C, active, pending = active) {
   const S = st.settings;
   const R = S.round;
+  const even = S.pacing !== 'ahead';
   const info = active.map(x => ({ x, avail: availableToday(x, d), a: 0, m: 0, r: 0 }));
   const mand = mandatoryToday(st, d, pending); // los exámenes que aún no han empezado también reservan sus días
-  const eveAll = st.exs.filter(x => x.E === d + 1 && x.eve); // la víspera se reserva aunque ese examen no tenga tareas
+  const eveAll = st.exs.filter(x => inIntense(x, d)); // los días intensos se reservan aunque ese examen no tenga tareas
   const otherLimit = eveAll.length ? Math.min(...eveAll.map(x => x.eveOther)) : Infinity;
   const isOther = o => eveAll.length > 0 && !eveAll.includes(o.x);
   for (const o of info) {
     o.m = Math.min(mand.get(o.x) || 0, o.avail);
     const sim = o.x.sims.find(s => s.rem > 0 && s.release <= d);
     if (sim) o.m = Math.max(o.m, Math.min(sim.rem, o.avail));
-    o.r = Math.min(paceToday(st, o.x, d), o.avail);
+    if (even) {
+      // repartido: el temario, a ritmo constante hasta el día de fin; los repasos, cuando tocan.
+      // En la ventana final, todo lo que queda repartido hasta la víspera (r2 ya incluye los repasos).
+      const { r1, r2 } = paceToday(st, o.x, d, true);
+      o.r = Math.min(Math.max(r1 + dueReviews(o.x, d), d >= o.x.Wst ? r2 : 0), o.avail);
+    }
+    else o.r = Math.min(paceToday(st, o.x, d), o.avail);
     o.room = Math.min(o.avail, o.x.dailyCap);
   }
   const live = info.filter(o => o.room > 0);
@@ -638,10 +676,12 @@ function allocateDay(st, d, C, active, pending = active) {
   // 2 · ritmo necesario
   const want = o => Math.max(0, Math.min(o.r, o.room) - o.a);
   waterFill(live, Math.min(C - total(), live.reduce((s, o) => s + want(o), 0)), o => want(o), o => Math.min(want(o), roomWith(o, shareCap)));
-  // 3 · sobrante según urgencia ponderada
-  waterFill(live, C - total(), o => o.x.I * Math.max(o.r, 1), o => roomWith(o, shareCap));
-  // 3b · si aún sobra y nadie más puede, se permite pasar del 60 %
-  waterFill(live, C - total(), o => o.x.I * Math.max(o.r, 1), o => roomWith(o, () => Infinity));
+  // 3 · sobrante según urgencia ponderada (solo en modo «adelantar»: en «repartido» el resto del día queda libre)
+  if (!even) {
+    waterFill(live, C - total(), o => o.x.I * Math.max(o.r, 1), o => roomWith(o, shareCap));
+    // 3b · si aún sobra y nadie más puede, se permite pasar del 60 %
+    waterFill(live, C - total(), o => o.x.I * Math.max(o.r, 1), o => roomWith(o, () => Infinity));
+  }
   // 4 · máximo de asignaturas por día
   const bySubj = new Map();
   for (const o of live) if (o.a > EPS) { const k = o.x.subjectId; bySubj.set(k, (bySubj.get(k) || []).concat(o)); }
@@ -653,7 +693,7 @@ function allocateDay(st, d, C, active, pending = active) {
     let freed = 0;
     for (const g of drop) for (const o of g.os) { if (o.m > EPS) overloaded = true; freed += o.a; o.a = 0; o.dropped = true; }
     const keep = live.filter(o => !o.dropped);
-    waterFill(keep, freed, o => o.x.I * Math.max(o.r, 1), o => roomWith(o, () => Infinity));
+    if (!even) waterFill(keep, freed, o => o.x.I * Math.max(o.r, 1), o => roomWith(o, () => Infinity));
   }
   // 5 · bloques mínimos
   for (const o of live) {
@@ -661,6 +701,7 @@ function allocateDay(st, d, C, active, pending = active) {
       const need = S.minBlock - o.a;
       const donor = live.filter(p => p !== o && p.a - need >= Math.max(S.minBlock, p.m)).sort((p, q) => q.a - p.a)[0];
       if (o.m > EPS && donor && (!isOther(o) || otherSum() + need <= otherLimit)) { donor.a -= need; o.a += need; }
+      else if (even && C - total() >= need && (!isOther(o) || otherSum() + need <= otherLimit)) o.a += need; // mejor un bloque entero que nada
       else if (o.m <= EPS) { const f = o.a; o.a = 0; o.dropped = true; waterFill(live.filter(p => !p.dropped && p.a > EPS), f, p => p.x.I * Math.max(p.r, 1), p => roomWith(p, () => Infinity)); }
       else if (C - total() >= need && (!isOther(o) || otherSum() + need <= otherLimit)) o.a += need;
       else { const f = o.a; o.a = 0; o.dropped = true; overloaded = true; waterFill(live.filter(p => !p.dropped && p.a > EPS), f, p => p.x.I * Math.max(p.r, 1), p => roomWith(p, () => Infinity)); }
@@ -668,10 +709,30 @@ function allocateDay(st, d, C, active, pending = active) {
   }
   // 6 · redondeo a tramos de 15 min (lo que acaba un examen puede quedar exacto)
   for (const o of live) {
+    o.a0 = o.a;
     if (o.a <= EPS) { o.a = 0; continue; }
-    if (o.a >= o.room - EPS) o.a = o.room; else o.a = Math.floor(o.a / R + EPS) * R;
+    if (o.a >= o.room - EPS) o.a = o.room;
+    else if (even) o.a = Math.min(o.room, Math.ceil(o.a / R - EPS) * R);   // repartido: redondea hacia arriba para no ir atrasando
+    else o.a = Math.floor(o.a / R + EPS) * R;
   }
-  let left = C - total();
+  const floorBack = o => { if (o.a > EPS && o.a < o.room - EPS) o.a = Math.max(Math.floor(o.a0 / R + EPS) * R, Math.min(o.a, S.minBlock)); };
+  if (even && otherSum() > otherLimit + EPS) {
+    for (const o of live) if (isOther(o)) floorBack(o);
+    // si aún se pasa del límite de los días intensos, se recorta la otra asignatura más grande
+    for (let guard = 0; otherSum() > otherLimit + EPS && guard < 50; guard++) {
+      const o = live.filter(p => isOther(p) && p.a > EPS).sort((p, q) => q.a - p.a)[0];
+      if (!o) break;
+      const cut = Math.min(o.a, otherSum() - otherLimit);
+      o.a = o.a - cut >= S.minBlock - EPS ? Math.floor((o.a - cut) / R + EPS) * R : 0;
+      if (o.a > EPS && o.a < S.minBlock) o.a = 0;
+      if (o.a === 0 && o.m > EPS) overloaded = true;
+    }
+  }
+  if (even && total() > C + EPS) { // el redondeo no puede pasar de las horas del día: entonces, hacia abajo
+    for (const o of live) floorBack(o);
+    if (total() > C + EPS) { const s0 = total(); for (const o of live) o.a = Math.floor(o.a * C / s0 / R + EPS) * R; }
+  }
+  let left = even ? 0 : C - total();
   const order = live.filter(o => o.a > 0).sort((p, q) => byNum(p.x.E, q.x.E) || byNum(p.x.ei, q.x.ei));
   for (let guard = 0; left >= R && guard < 200; guard++) {
     const o = order.find(p => roomWith(p, () => Infinity) >= R - EPS);
@@ -932,14 +993,17 @@ export function schedule(input) {
     const raw = [];
     const emit = ev => raw.push(ev);
     let used = 0;
-    const eveList = st.exs.filter(x => x.E === d + 1 && x.eve);
+    const eveList = st.exs.filter(x => inIntense(x, d));
     const dayCtx = { C, used: 0, restricted: x => (eveList.length && !eveList.includes(x)) || x.dailyCap < Infinity };
     const sorted = alloc.slice().sort((p, q) => byNum(p.x.E, q.x.E) || byNum(p.x.ei, q.x.ei));
     dayCtx.slack = Math.max(0, C - sorted.reduce((t, o) => t + o.a, 0)); // hueco sin asignar
     for (const o of sorted) { dayCtx.used = used; used += fillExam(st, o.x, d, o.a, emit, dayCtx); }
     // relleno: lo que no se pudo usar pasa a otros exámenes elegidos
     let spare = C - used;
-    if (spare >= st.settings.round) {
+    const ahead = st.settings.pacing === 'ahead';
+    // repartido: solo se rellena lo imprescindible que ha aparecido hoy (p. ej. corregir el simulacro recién hecho)
+    const need = !ahead && spare >= st.settings.round ? mandatoryToday(st, d, pending) : null;
+    if (spare >= st.settings.round && (ahead || [...need.values()].some(v => v > EPS))) {
       const subjects = new Set(raw.map(e => e.x.subjectId));
       const eveX = eveList;
       for (const x of active.slice().sort((p, q) => byNum(p.E, q.E) || byNum(p.ei, q.ei))) {
@@ -952,6 +1016,17 @@ export function schedule(input) {
         }
         const already = raw.filter(e => e.x === x).reduce((s, e) => s + e.minutes, 0);
         lim = Math.min(lim, x.dailyCap - already);
+        if (!ahead) {
+          const n = need.get(x) || 0;
+          if (n <= EPS) continue;
+          // deja sitio para completar los bloques cortos que ya hay hoy (si no, quedarían por debajo del mínimo)
+          const tot = new Map();
+          for (const e of raw) tot.set(e.x, (tot.get(e.x) || 0) + e.minutes);
+          let reserve = 0;
+          for (const [y, m] of tot) if (y !== x && m > EPS && m < st.settings.minBlock) reserve += st.settings.minBlock - m;
+          lim = Math.min(lim, spare - reserve);
+          lim = Math.min(lim, Math.max(Math.ceil(n / st.settings.round - EPS) * st.settings.round, already > 0 ? 0 : st.settings.minBlock));
+        }
         const wasNew = !subjects.has(x.subjectId);
         if (lim < (wasNew ? st.settings.minBlock : st.settings.round)) continue;
         if (wasNew && availableToday(x, d) < st.settings.minBlock) continue;
@@ -991,7 +1066,16 @@ function enforceMinBlock(st, tasks, days) {
   const usedOn = date => tasks.reduce((t, k) => t + (k.date === date && !k.pinned ? k.minutes : 0), 0);
   const capOn = date => { const i = dayIdx.get(date); return i == null ? 0 : days[i].capacity; };
   const blockOn = (date, examId) => tasks.filter(t => t.date === date && t.examId === examId);
-  const eveBlocked = (date, x) => st.exs.some(y => y !== x && y.eve && y.E === toDay(date) + 1);
+  // día intenso de otro examen: x solo puede añadir minutos mientras las demás asignaturas no pasen del límite
+  const eveBlocked = (date, x, add = Infinity) => {
+    const dd = toDay(date);
+    const ys = st.exs.filter(y => y !== x && inIntense(y, dd));
+    if (!ys.length || inIntense(x, dd)) return false;
+    if (!(add < Infinity)) return true;
+    const lim = Math.min(...ys.map(y => y.eveOther));
+    const others = tasks.reduce((s, t) => s + (t.date === date && !inIntense(st.exs.find(y => y.exam.id === t.examId), dd) ? t.minutes : 0), 0);
+    return others + add > lim + EPS;
+  };
   const subjectsOn = date => new Set(tasks.filter(t => t.date === date).map(t => t.subjectId));
   const phaseLimit = x => (x.R > 0 ? x.P - 1 : x.E - 1);
   const okFor = (t, b, x, group = [t]) => {
@@ -1045,13 +1129,13 @@ function enforceMinBlock(st, tasks, days) {
     // 1. juntarlo con el mismo examen otro día
     const cands = [...new Set(tasks.filter(t => t.examId === examId && t.date !== a).map(t => t.date))]
       .sort((p, q) => Math.abs(toDay(p) - ad) - Math.abs(toDay(q) - ad) || (p < q ? -1 : 1));
-    const target = cands.find(b => usedOn(b) + tot <= capOn(b) + EPS && !eveBlocked(b, x) && list.every(t => okFor(t, b, x, list)));
+    const target = cands.find(b => usedOn(b) + tot <= capOn(b) + EPS && !eveBlocked(b, x, tot) && list.every(t => okFor(t, b, x, list)));
     if (target) { move(list, target); continue; }
     // 2. alargarlo con el hueco libre del día
     const spare = capOn(a) - usedOn(a);
-    if (spare >= mb - tot - EPS && !eveBlocked(a, x)) { pad(list, Math.round(mb - tot)); continue; }
+    if (spare >= mb - tot - EPS && !eveBlocked(a, x, mb - tot)) { pad(list, Math.round(mb - tot)); continue; }
     // 3. otro día válido con sitio para un bloque entero
-    const anyDay = days.map(di => di.date).filter(b => b !== a && capOn(b) - usedOn(b) >= mb - EPS && !eveBlocked(b, x)
+    const anyDay = days.map(di => di.date).filter(b => b !== a && capOn(b) - usedOn(b) >= mb - EPS && !eveBlocked(b, x, Math.max(tot, mb - blockOn(b, examId).reduce((t, k) => t + k.minutes, 0)))
       && (subjectsOn(b).has(x.subjectId) || subjectsOn(b).size < st.settings.maxSubjectsPerDay) && list.every(t => okFor(t, b, x, list)))
       .sort((p, q) => Math.abs(toDay(p) - ad) - Math.abs(toDay(q) - ad) || (p < q ? -1 : 1))[0];
     if (anyDay) { move(list, anyDay); if (blockOn(anyDay, examId).reduce((t, k) => t + k.minutes, 0) < mb - EPS) pad(list, Math.round(mb - tot)); continue; }
@@ -1061,7 +1145,7 @@ function enforceMinBlock(st, tasks, days) {
       let done = false;
       for (const b of cands) {
         if (done) break;
-        if (eveBlocked(b, x) || st.exs.some(y => y.eve && y.E === toDay(b) + 1) || !list.every(t => okFor(t, b, x, list))) continue;
+        if (eveBlocked(b, x) || st.exs.some(y => inIntense(y, toDay(b))) || !list.every(t => okFor(t, b, x, list))) continue;
         const ys = [...new Set(tasks.filter(t => t.date === b && t.examId !== examId && !t.pinned).map(t => t.examId))].filter(id => blockOn(a, id).length);
         for (const yid of ys) {
           const y = xOf.get(yid); if (!y) continue;
@@ -1084,14 +1168,17 @@ function enforceMinBlock(st, tasks, days) {
     // 5. último recurso (días llenos sin intercambio posible, casi siempre en planes que ya no caben):
     //    se junta con su examen en el día válido más cercano aunque ese día se pase un poco de tus horas
     //    (menos que un bloque mínimo). El día queda marcado como sobrecargado.
-    const opts = days.map(di => di.date).filter(b => b !== a && !eveBlocked(b, x) && list.every(t => okFor(t, b, x, list))
+    const opts = days.map(di => di.date).filter(b => b !== a && !eveBlocked(b, x, Math.max(tot, mb - blockOn(b, examId).reduce((t, k) => t + k.minutes, 0))) && list.every(t => okFor(t, b, x, list))
       && (subjectsOn(b).has(x.subjectId) || subjectsOn(b).size < st.settings.maxSubjectsPerDay))
       .map(b => { const have = blockOn(b, examId).reduce((t, k) => t + k.minutes, 0); const add = tot + Math.max(0, mb - (have + tot)); return { b, over: usedOn(b) + add - capOn(b), pad: Math.max(0, mb - (have + tot)) }; })
-      .filter(o => o.over < mb - EPS)
-      .sort((p, q) => p.over - q.over || Math.abs(toDay(p.b) - ad) - Math.abs(toDay(q.b) - ad) || (p.b < q.b ? -1 : 1));
+      .filter(o => o.over < mb - EPS);
+    //    (también vale quedarse en su día y alargarlo hasta el bloque mínimo)
+    if (!eveBlocked(a, x, mb - tot)) { const over = usedOn(a) + (mb - tot) - capOn(a); if (over < mb - EPS) opts.push({ b: a, over, pad: mb - tot }); }
+    opts.sort((p, q) => p.over - q.over || Math.abs(toDay(p.b) - ad) - Math.abs(toDay(q.b) - ad) || (p.b < q.b ? -1 : 1));
     if (opts.length) {
       const { b, pad: pd } = opts[0];
-      move(list, b); if (pd > 0) pad(list, Math.round(pd));
+      if (b !== a) move(list, b);
+      if (pd > 0) pad(list, Math.round(pd));
       if (usedOn(b) > capOn(b) + EPS) { for (const t of list) t.overCap = true; const i = dayIdx.get(b); if (i != null) days[i].overloaded = true; }
       continue;
     }
@@ -1277,7 +1364,24 @@ function feasibilityFrom(st, sim) {
 
 /* ------------------------------------------------------------------ plan */
 export function plan(input) {
-  const sim = schedule(input);
+  let sim = schedule(input);
+  let pacingFallback = false;
+  // «Repartido» va a ritmo constante. Si así algo no llega a tiempo (p. ej. muchas asignaturas a la vez y el tope
+  // de asignaturas por día retrasa alguna) y adelantando sí llega, se usa el reparto que adelanta.
+  const fails = r => r.unplaced.reduce((t, u) => t + u.minutes, 0) + r.lateMinutes;
+  let paceBoost = 1;
+  if (sim.ctx.settings.pacing !== 'ahead' && fails(sim) > 0) {
+    // primero, el mismo reparto a un ritmo algo mayor; solo si ni así llega, se adelanta todo lo posible
+    for (const boost of [1.15, 1.3, 1.5, 2]) {
+      const alt = schedule({ ...input, settings: { ...(input.settings || {}), paceBoost: boost } });
+      if (fails(alt) < fails(sim)) { sim = alt; paceBoost = boost; }
+      if (fails(sim) === 0) break;
+    }
+    if (fails(sim) > 0) {
+      const alt = schedule({ ...input, settings: { ...(input.settings || {}), pacing: 'ahead' } });
+      if (fails(alt) < fails(sim)) { sim = alt; pacingFallback = true; paceBoost = 1; }
+    }
+  }
   const ctx = sim.ctx;
   // estado fresco para la prueba de carga (la simulación consume el estado)
   const st0 = buildState(ctx); st0.settings = ctx.settings;
@@ -1305,6 +1409,8 @@ export function plan(input) {
     days: sim.days,
     unplaced: sim.unplaced,
     lateMinutes: sim.lateMinutes,
+    pacingFallback,
+    paceBoost,
     warnings: buildWarnings(sim)
   };
 }

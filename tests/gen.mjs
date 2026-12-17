@@ -17,7 +17,7 @@ export function randomInput(seed) {
       id: `e${i}`, subjectId: `s${i}`, date: P.addDays(today, int(r, 5, 70)),
       target: pick(r, [5, 6, 6.5, 7, 8, 9, 10]), type, theoryShare: r(),
       importance: pick(r, ['baja', 'media', 'alta']), difficulty: pick(r, P.DIFFS),
-      finalReviewDays: int(r, 0, 8), eveExclusive: r() < 0.8,
+      finalReviewDays: int(r, 0, 8), eveExclusive: r() < 0.8, intenseDays: int(r, 0, 3),
       dailyCapHours: r() < 0.15 ? int(r, 2, 5) : null
     };
     exams.push(e);

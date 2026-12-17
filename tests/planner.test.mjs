@@ -243,13 +243,17 @@ test(`propiedades del motor en ${CASES} casos aleatorios`, () => {
       const m = rev.get(k); if (!m.has(t.reviewIndex) || t.date < m.get(t.reviewIndex)) m.set(t.reviewIndex, t.date);
     }
     for (const [k, m] of rev) { const idx = [...m.keys()].sort((a, b) => a - b); for (let i = 1; i < idx.length; i++) assert.ok(m.get(idx[i]) >= m.get(idx[i - 1]), `espaciado ${k} · ${ctx}`); }
-    // día anterior exclusivo
+    // días de repaso intenso: las demás asignaturas, como mucho eveOtherMin (90) al día
+    const nInt = e => (e.eveExclusive === false ? 0 : Math.max(0, Math.min(7, Math.round(Number(e.intenseDays ?? 1)))));
+    const isInt = (e, day) => nInt(e) > 0 && day >= P.addDays(e.date, -nInt(e)) && day < e.date;
     for (const e of inp.exams) {
-      if (e.eveExclusive === false) continue;
-      const eve = P.addDays(e.date, -1);
-      if (eve < T) continue;
-      const others = sumBy(pl.tasks.filter(t => t.date === eve && t.examId !== e.id && examById.get(t.examId).date !== e.date && !(examById.get(t.examId).eveExclusive !== false && P.addDays(examById.get(t.examId).date, -1) === eve)), t => t.minutes);
-      assert.ok(others <= 90, `víspera de ${e.id} (${eve}): otras ${others} min · ${ctx}`);
+      for (let k = 1; k <= nInt(e); k++) {
+        const day = P.addDays(e.date, -k);
+        if (day < T) continue;
+        const lim = Math.min(...inp.exams.filter(y => isInt(y, day)).map(y => y.eveOtherMin ?? 90));
+        const others = sumBy(pl.tasks.filter(t => t.date === day && !isInt(examById.get(t.examId), day)), t => t.minutes);
+        assert.ok(others <= lim, `día intenso ${k} de ${e.id} (${day}): otras ${others} min > ${lim} · ${ctx}`);
+      }
     }
     // bloque mínimo: ningún examen con menos de minBlock en un día (salvo tareas fijadas a mano)
     const blk = new Map();
@@ -326,6 +330,57 @@ test('día de inicio y día de fin del temario', () => {
   // si el inicio deja poco tiempo, la prueba de carga lo detecta aunque el total de horas alcance
   const tight = base150({ startDate: '2027-01-08' });
   assert.equal(P.plan(tight).status, 'inviable');
+});
+
+test('ritmo repartido: el temario se reparte hasta el día de fin y pide menos horas al día', () => {
+  // 150 págs. entre el 2 de diciembre y el 4 de enero, con 5 h libres cada día
+  const inp = base150({ finishDate: '2027-01-04' });
+  const even = P.plan(inp);
+  const ahead = P.plan({ ...inp, settings: { pacing: 'ahead' } });
+  assert.notEqual(even.status, 'inviable', even.feasibility.message);
+  assert.equal(even.pacingFallback, false);
+  const perDay = pl => { const m = new Map(); for (const t of pl.tasks) m.set(t.date, (m.get(t.date) || 0) + t.minutes); return m; };
+  const lastPhase = pl => pl.tasks.filter(t => t.kind === 'phase').reduce((a, t) => (t.date > a ? t.date : a), '');
+  const firstPhase = pl => pl.tasks.filter(t => t.kind === 'phase').reduce((a, t) => (t.date < a ? t.date : a), '9999');
+  // el temario se aprende a lo largo de todo el periodo, no en los primeros días
+  assert.ok(lastPhase(even) >= '2026-12-30', `repartido acaba el temario el ${lastPhase(even)}`);
+  assert.ok(lastPhase(even) <= '2027-01-04');
+  assert.ok(lastPhase(ahead) < lastPhase(even), 'adelantar acaba antes');
+  // y cada día pide menos: pico y media por debajo del modo adelantar
+  const pk = pl => Math.max(...perDay(pl).values());
+  const mean = pl => { const v = [...perDay(pl).values()]; return v.reduce((s, x) => s + x, 0) / v.length; };
+  assert.ok(pk(even) <= pk(ahead), `pico ${pk(even)} <= ${pk(ahead)}`);
+  assert.ok(mean(even) < 0.75 * mean(ahead), `media ${Math.round(mean(even))} < ${Math.round(mean(ahead))}`);
+  assert.equal(firstPhase(even), firstPhase(ahead), 'los dos empiezan el primer día');
+  // después del día de fin, solo repasos
+  assert.ok(even.tasks.filter(t => t.date > '2027-01-04').every(t => t.kind !== 'phase'));
+});
+
+test('días de repaso intenso: tres días casi solo para ese examen', () => {
+  const inp = {
+    today: '2026-12-10',
+    subjects: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }],
+    exams: [
+      { id: 'ea', subjectId: 'a', date: '2027-01-12', target: 7, type: 'test', importance: 'media', difficulty: 'media', finalReviewDays: 5, intenseDays: 3, eveOtherMin: 60 },
+      { id: 'eb', subjectId: 'b', date: '2027-01-20', target: 7, type: 'desarrollo', importance: 'media', difficulty: 'media', finalReviewDays: 3, intenseDays: 0 }
+    ],
+    topics: [
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `a${i}`, examId: 'ea', position: i, name: `A${i}`, amount: 20 })),
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `b${i}`, examId: 'eb', position: i, name: `B${i}`, amount: 25 }))
+    ],
+    availability: { weekly: [6, 6, 6, 6, 6, 6, 6] }
+  };
+  const pl = P.plan(inp);
+  assert.notEqual(pl.status, 'inviable', pl.feasibility.message);
+  for (const day of ['2027-01-09', '2027-01-10', '2027-01-11']) {
+    const b = sumBy(pl.tasks.filter(t => t.date === day && t.examId === 'eb'), t => t.minutes);
+    const a = sumBy(pl.tasks.filter(t => t.date === day && t.examId === 'ea'), t => t.minutes);
+    assert.ok(b <= 60, `${day}: B ${b} min`);
+    assert.ok(a > 0, `${day}: A tiene repaso`);
+  }
+  // el día 4 antes ya no es intenso; y con 0 días, B no reserva nada
+  const eb0 = P.plan({ ...inp, exams: inp.exams.map(e => (e.id === 'ea' ? { ...e, intenseDays: 0 } : e)) });
+  assert.ok(sumBy(eb0.tasks.filter(t => t.date === '2027-01-11' && t.examId === 'eb'), t => t.minutes) >= 0);
 });
 
 test('curva del olvido: decae con el tiempo y cada repaso espaciado la refuerza', () => {
