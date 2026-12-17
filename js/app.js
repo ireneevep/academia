@@ -8,7 +8,7 @@ import * as Gr from './grades.js';
 import * as R from './rewards.js';
 import * as St from './study.js';
 
-const VERSION = '4.1.0';
+const VERSION = '4.1.1';
 let state = null;
 let today = S.todayISO();
 const ui = {
@@ -85,6 +85,7 @@ async function init() {
   document.addEventListener('click', onClick);
   document.addEventListener('touchstart', () => {}, { passive: true }); // activa :active en iOS
   document.addEventListener('input', onInput);
+  sheetDrag();
   document.addEventListener('change', onChange);
   document.addEventListener('pointermove', onChartPointer, { passive: true });
   document.addEventListener('pointerdown', onChartPointer, { passive: true });
@@ -893,6 +894,7 @@ function openSheet(html) {
   const same = !wrap.hidden && !closing && sheetKind === (ui.sheet?.kind ?? null);
   const y = body.scrollTop;
   body.innerHTML = `<div class="grab"></div>` + html;
+  resetDrag();
   wrap.hidden = false;
   body.scrollTop = same ? y : 0;
   sheetKind = ui.sheet?.kind ?? null;
@@ -904,7 +906,53 @@ function closeSheet() {
   const wrap = $('#sheet');
   if (wrap.hidden || wrap.classList.contains('closing')) return;
   wrap.classList.add('closing');
-  sheetTimer = setTimeout(() => { wrap.hidden = true; wrap.classList.remove('closing'); $('#sheetBody').innerHTML = ''; }, 280);
+  sheetTimer = setTimeout(() => { wrap.hidden = true; wrap.classList.remove('closing'); $('#sheetBody').innerHTML = ''; resetDrag(); }, 280);
+}
+
+/* Deslizar hacia abajo para cerrar, como en iOS. Solo arrastra la hoja si el
+   gesto es vertical hacia abajo y empieza con el contenido arriba del todo
+   (o sobre la barrita); si no, se deja el scroll normal. */
+const drag = { on: false, y0: 0, x0: 0, t0: 0, dy: 0, lock: null, top: false, hist: [] };
+function resetDrag() {
+  const b = $('#sheetBody'), sc = $('#sheet .scrim');
+  b.style.transform = b.style.transition = ''; sc.style.opacity = sc.style.transition = '';
+  drag.on = false; drag.lock = null; drag.dy = 0;
+}
+function sheetDrag() {
+  const b = $('#sheetBody'), sc = $('#sheet .scrim');
+  b.addEventListener('touchstart', e => {
+    if (e.touches.length !== 1 || $('#sheet').classList.contains('closing')) return;
+    const tg = e.target;
+    if (tg.closest('textarea, select, input[type=range]')) return;
+    const t = e.touches[0];
+    Object.assign(drag, { on: true, y0: t.clientY, x0: t.clientX, dy: 0, lock: null,
+      top: b.scrollTop <= 0 || !!tg.closest('.grab'), hist: [[t.clientY, e.timeStamp]] });
+  }, { passive: true });
+  b.addEventListener('touchmove', e => {
+    if (!drag.on) return;
+    const t = e.touches[0], dy = t.clientY - drag.y0, dx = t.clientX - drag.x0;
+    if (drag.lock === null) {
+      if (Math.abs(dy) < 6 && Math.abs(dx) < 6) return;
+      drag.lock = drag.top && dy > 0 && Math.abs(dy) > Math.abs(dx) ? 'y' : 'no';
+      if (drag.lock === 'y') { b.style.transition = 'none'; sc.style.transition = 'none'; document.activeElement?.blur?.(); }
+    }
+    if (drag.lock !== 'y') { drag.on = false; return; }
+    e.preventDefault();
+    drag.dy = Math.max(0, dy);
+    drag.hist.push([t.clientY, e.timeStamp]); if (drag.hist.length > 4) drag.hist.shift();
+    b.style.transform = `translateY(${drag.dy}px)`;
+    sc.style.opacity = String(Math.max(0, 1 - drag.dy / (b.offsetHeight || 1)));
+  }, { passive: false });
+  const end = () => {
+    if (!drag.on || drag.lock !== 'y') { drag.on = false; return; }
+    drag.on = false;
+    const [a, z] = [drag.hist[0], drag.hist[drag.hist.length - 1]];
+    const v = z && a && z[1] > a[1] ? (z[0] - a[0]) / (z[1] - a[1]) : 0; // px/ms
+    if (drag.dy > Math.min(140, b.offsetHeight * .3) || (v > .4 && drag.dy > 30)) { b.style.transition = sc.style.transition = ''; closeSheet(); return; }
+    b.style.transition = 'transform .45s cubic-bezier(.2,1.1,.3,1)'; sc.style.transition = 'opacity .3s';
+    b.style.transform = ''; sc.style.opacity = '';
+  };
+  b.addEventListener('touchend', end); b.addEventListener('touchcancel', end);
 }
 
 /** Botones de valoración con el próximo repaso que daría cada uno. */
