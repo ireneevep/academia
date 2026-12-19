@@ -53,6 +53,24 @@ Cada sesión tiene un botón **«Copiar prompt para Claude»** que pide pregunta
 - Los días lejanos del calendario suponen que cada repaso te sale bien. Si no, el tema vuelve antes.
 - El plan solo es tan bueno como tus respuestas: «me lo sé» debería significar que lo has dicho o escrito sin mirar.
 
+## Novedades de la 5.2
+
+- **Temas con y sin ejercicios**: en la asignatura marcas qué temas tienen ejercicios. Los que no los tienen se saltan ese paso y sus repasos son solo de teoría.
+- **Tipo de examen** (test, preguntas cortas, desarrollo, problemas, oral): orienta la técnica de repaso. Por ejemplo, un examen tipo test favorece los cuestionarios, y uno solo de problemas hace dos sesiones de ejercicios por cada una de teoría.
+- **Nota objetivo** (5–10): con un 10 los repasos están más seguidos y, en los días de repaso final, los temas flojos salen dos veces al día. Con un 7 están más espaciados y hay menos carga.
+- **Cuándo empezar**: al poner examen y temas, la app recomienda cuándo empezar como tarde y cuántos días dar a cada bloque. Tiene en cuenta tus horas, tu ritmo, las demás asignaturas y la nota objetivo, con un 15 % de margen. Si vas tarde, dice cuántos repasos por tema caben. Es una heurística, no una garantía.
+- **Subapartados y tamaño del tema**: un tema largo se divide en trozos, y cada subapartado es una tarea de la fase fija. El tema cuenta como leído cuando lo están todos. El tamaño (×0,5 a ×4) ajusta cuánto tiempo se reserva para ese tema.
+- **Prompts para Claude**:
+  - índice de la asignatura, en el formato que entiende la app;
+  - flashcards para Anki (`anverso;reverso`);
+  - mapa mental en Mermaid;
+  - esquema, test, preguntas de desarrollo con rúbrica;
+  - técnica Feynman y ejercicios.
+
+  Todos piden basarse solo en tus apuntes y marcar con ⚠️ lo que falte. Revísalos igualmente: Claude puede equivocarse.
+- **Semana en Hoy**: una franja con 7 días. Deslizando a los lados vas desde dos semanas atrás (lo que hiciste) hasta cuatro adelante (lo previsto).
+- **Cromos**: uno por cada día en que terminas lo que tocaba y otro por cada 5 h estudiadas. Hay colecciones de temporada: Navidad, San Valentín, Entroido, Primavera, Verano, Samaín y Magosto.
+
 ## Pestañas
 
 - **Hoy**: las tareas del día agrupadas por asignatura y técnica, lo que llevas hecho y, si te sobra tiempo, qué adelantar.

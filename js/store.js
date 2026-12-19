@@ -2,9 +2,10 @@
    Estado mínimo: disponibilidad (horas por día), asignaturas, temas (qué pasos fijos llevas y
    tus sesiones con su resultado) y simulacros. El plan no se guarda: se recalcula siempre. */
 import * as E from './engine.js';
+import * as C from './cards.js';
 
 const DB = 'academia', STORE = 'kv', KEY = 'state', LS = 'academia-state', BACKUP = 'academia-v4-copia';
-export const SCHEMA = 9;
+export const SCHEMA = 10;
 export const COLORS = ['#ff7a59', '#20a98a', '#6e83f5', '#e2659b', '#9a72f0', '#e8a317', '#4fae5a', '#3aa2d6'];
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const iso = v => (typeof v === 'string' && ISO.test(v) ? v : null);
@@ -24,7 +25,8 @@ export function emptyState() {
     time: [],      // { id, date, min, sid, what }: tiempo de estudio (cronómetro o registrado a mano)
     timer: null,   // { mode: 'crono'|'pomo', sid, ctx, startedAt, acc, running }
     feel: {},      // día → -1 (muy pesado) | 0 (bien) | 1 (me sobró)
-    asked: null    // último día en que se preguntó por la carga
+    asked: null,   // último día en que se preguntó por la carga
+    cards: C.emptyCards() // cromos: { owned: {id: {n, date}}, days: {iso: true}, hours, last }
   };
 }
 
@@ -36,7 +38,9 @@ export function normSubject(x, today = todayISO()) {
   return {
     id: x.id || uid('s'), name: String(x.name || 'Asignatura').slice(0, 60), color: x.color || COLORS[0],
     exam: iso(x.exam), exercises: !!x.exercises, past: !!x.past, reviewDays: clampN(x.reviewDays, 0, 14, 3),
-    fixed, techs: techs.length ? techs : E.THEORY.slice(), mins
+    fixed, techs: techs.length ? techs : E.THEORY.slice(), mins,
+    target: clampN(x.target, 5, 10, 9),
+    format: Object.fromEntries(Object.keys(E.FORMATS).filter(k => x.format?.[k]).map(k => [k, true]))
   };
 }
 export function normTopic(t, i = 0) {
@@ -44,7 +48,13 @@ export function normTopic(t, i = 0) {
   return {
     id: t.id || uid('t'), sid: t.sid, name: String(t.name || `Tema ${i + 1}`).slice(0, 120), pos: Number.isFinite(Number(t.pos)) ? Number(t.pos) : i, done,
     log: Array.isArray(t.log) ? t.log.filter(e => e && iso(e.date) && [1, 2, 3].includes(Number(e.res))).map(e => ({ date: e.date, tech: E.TECHS[e.tech] ? e.tech : null, res: Number(e.res) })) : [],
-    next: E.TECHS[t.next] ? t.next : null
+    next: E.TECHS[t.next] ? t.next : null,
+    ex: t.ex === false ? false : null,          // false = este tema no tiene ejercicios
+    w: Math.min(4, Math.max(0.5, Math.round((Number(t.w) || 1) * 2) / 2)), // tamaño relativo (1 = normal)
+    subs: Array.isArray(t.subs) ? t.subs.filter(x => x && x.name).slice(0, 30).map(x => {
+      const d = {}; for (const k of E.FIXED) if (iso(x.done?.[k])) d[k] = x.done[k];
+      return { id: x.id || uid('a'), name: String(x.name).slice(0, 120), done: d };
+    }) : []
   };
 }
 
@@ -101,6 +111,9 @@ export function migrate(data, today = todayISO()) {
     const ids = new Set(s.subjects.map(x => x.id));
     s.topics = (data.topics || []).filter(t => t && ids.has(t.sid)).map(normTopic);
     s.mocks = (data.mocks || []).filter(m => m && ids.has(m.sid) && iso(m.date)).map(m => ({ sid: m.sid, date: m.date, grade: Number.isFinite(Number(m.grade)) && m.grade !== null ? Number(m.grade) : null }));
+    s.cards = C.normCards(data.cards);
+    // al estrenar los cromos solo cuentan las horas a partir de ahora (nada de 20 cromos de golpe)
+    if (!data.cards) s.cards.hours = Math.floor(s.time.reduce((a, x) => a + x.min, 0) / 300);
     return s;
   }
   // v4 o anterior: se conservan asignaturas, temas, fecha de examen, pasos hechos y repasos
@@ -148,13 +161,23 @@ export function deleteSubject(s, id) {
 }
 export function addTopics(s, sid, names) {
   const start = topicsOf(s, sid).reduce((m, t) => Math.max(m, t.pos + 1), 0);
-  const made = names.map((n, i) => normTopic({ sid, name: n, pos: start + i }, start + i));
+  const made = names.map((n, i) => normTopic({ sid, name: typeof n === 'string' ? n : n.name, subs: typeof n === 'string' ? [] : (n.subs || []).map(x => ({ name: x })), pos: start + i }, start + i));
   s.topics.push(...made); return made;
 }
-/** Convierte un texto pegado (un tema por línea) en nombres; quita viñetas y numeraciones sueltas. */
-export function parseTopicList(text) {
-  return String(text || '').split(/\r?\n/).map(l => l.replace(/^\s*(?:[-•*·]|\d+[.)-])\s+/, '').trim()).filter(Boolean).slice(0, 80);
+/** Convierte un índice pegado en temas con subapartados. Un tema por línea; las líneas con sangría,
+    viñeta (-, •, *) o numeración de segundo nivel (3.1, 3.2…) son subapartados del tema anterior. */
+export function parseIndex(text) {
+  const out = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    if (!raw.trim()) continue;
+    const ind = /^[ \t]*/.exec(raw)[0].replace(/\t/g, '  ').length, line = raw.trim();
+    const isSub = out.length && (ind >= 2 || /^[-•*·–]\s/.test(line) || /^\d+\.\d+/.test(line));
+    if (isSub) out[out.length - 1].subs.push(line.replace(/^[-•*·–]\s+/, '').slice(0, 120));
+    else out.push({ name: line.replace(/^(?:[-•*·–]|\d+[.)-])\s+/, '').slice(0, 120), subs: [] });
+  }
+  return out.slice(0, 80);
 }
+export const parseTopicList = text => parseIndex(text).map(x => x.name);
 export function renameTopic(s, id, name) { const t = topicOf(s, id); if (t && name.trim()) t.name = name.trim().slice(0, 120); }
 export function deleteTopic(s, id) { s.topics = s.topics.filter(t => t.id !== id); }
 export function moveTopic(s, id, dir) {
@@ -165,7 +188,16 @@ export function moveTopic(s, id, dir) {
   list.forEach((x, k) => { x.pos = k; });
 }
 /** Marca o desmarca un paso de la fase fija. */
-export function setFixed(s, tid, k, date) { const t = topicOf(s, tid); if (!t) return; if (date) t.done[k] = date; else delete t.done[k]; }
+export function setFixed(s, tid, k, date, subId = null) {
+  const t = topicOf(s, tid); if (!t) return;
+  if (!t.subs.length) { if (date) t.done[k] = date; else delete t.done[k]; return; }
+  for (const x of t.subs) if (!subId || x.id === subId) { if (date) x.done[k] = date; else delete x.done[k]; }
+  // el tema cuenta como hecho cuando lo están todos sus subapartados
+  if (t.subs.every(x => x.done[k])) t.done[k] = t.subs.map(x => x.done[k]).sort().pop(); else delete t.done[k];
+}
+export function addSub(s, tid, name) { const t = topicOf(s, tid); if (!t || !name.trim()) return; t.subs.push({ id: uid('a'), name: name.trim().slice(0, 120), done: {} }); for (const k of E.FIXED) if (t.done[k] && !t.subs.every(x => x.done[k])) delete t.done[k]; }
+export function deleteSub(s, tid, id) { const t = topicOf(s, tid); if (!t) return; const was = { ...t.done }; t.subs = t.subs.filter(x => x.id !== id); if (!t.subs.length) Object.assign(t.done, was); else for (const k of E.FIXED) if (t.subs.every(x => x.done[k])) t.done[k] = t.subs.map(x => x.done[k]).sort().pop(); }
+export function setTopic(s, tid, patch) { const t = topicOf(s, tid); if (!t) return; const n = normTopic({ ...t, ...patch }, t.pos); Object.assign(t, { ex: n.ex, w: n.w }); }
 /** Registra una sesión de la fase variable. */
 export function logSession(s, tid, tech, res, date) {
   const t = topicOf(s, tid); if (!t) return;
@@ -239,4 +271,10 @@ export function heavyStreak(s, today) {
   let n = 0;
   for (let d = E.toDay(today) - 1; ; d--) { if (s.feel[E.fromDay(d)] === -1) n++; else break; }
   return n;
+}
+
+/* ---------------------------------------------------- cromos */
+/** Da los cromos ganados: uno por terminar el plan del día y otro por cada 5 h estudiadas. */
+export function awardCards(s, iso, dayDone) {
+  return C.award(s.cards, { iso, dayDone, totalMin: s.time.reduce((a, x) => a + x.min, 0) });
 }

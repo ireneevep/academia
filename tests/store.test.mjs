@@ -24,7 +24,21 @@ test('migración desde la v4: asignaturas, temas, examen, pasos hechos y repasos
 });
 
 test('lista de temas pegada', () => {
-  assert.deepEqual(S.parseTopicList('1. Cultivo in vitro\n- Agrobacterium\n\n  • CRISPR  \nTema 4. Biorreactores'), ['Cultivo in vitro', 'Agrobacterium', 'CRISPR', 'Tema 4. Biorreactores']);
+  assert.deepEqual(S.parseTopicList('1. Cultivo in vitro\nTema 2. CRISPR\n\nTema 4. Biorreactores'), ['Cultivo in vitro', 'Tema 2. CRISPR', 'Tema 4. Biorreactores']);
+});
+
+test('índice con subapartados', () => {
+  const idx = S.parseIndex('Tema 1. Transformación\n- Agrobacterium\n  • Biolística\nTema 2. Cultivo\n2.1 Medios\n2.2 Hormonas');
+  assert.deepEqual(idx, [{ name: 'Tema 1. Transformación', subs: ['Agrobacterium', 'Biolística'] }, { name: 'Tema 2. Cultivo', subs: ['2.1 Medios', '2.2 Hormonas'] }]);
+  const s = S.emptyState(); const sj = S.addSubject(s, { name: 'BV', exam: '2027-01-16' }, '2026-12-17');
+  const [t] = S.addTopics(s, sj.id, idx);
+  assert.equal(t.subs.length, 2);
+  S.setFixed(s, t.id, 'lectura', '2026-12-18', t.subs[0].id);
+  assert.ok(!t.done.lectura, 'el tema no está leído hasta acabar todos los subapartados');
+  S.setFixed(s, t.id, 'lectura', '2026-12-19', t.subs[1].id);
+  assert.equal(t.done.lectura, '2026-12-19');
+  S.setFixed(s, t.id, 'esquema', '2026-12-19');
+  assert.ok(t.subs.every(x => x.done.esquema), 'marcar el tema entero marca sus subapartados');
 });
 
 test('copia de seguridad: exportar e importar', () => {

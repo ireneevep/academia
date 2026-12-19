@@ -1,6 +1,6 @@
 {
   "name": "academia",
-  "version": "5.1.0",
+  "version": "5.2.0",
   "private": true,
   "description": "Plan de estudio diario (PWA para iPhone): fase fija y repasos espaciados con técnicas que rotan.",
   "type": "module",

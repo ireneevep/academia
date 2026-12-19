@@ -1,0 +1,77 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as E from '../js/engine.js';
+import * as S from '../js/store.js';
+import * as C from '../js/cards.js';
+
+const T0 = '2026-12-19';
+function setup(extra = {}, n = 5) {
+  const s = S.emptyState();
+  const sj = S.addSubject(s, { name: 'BV', exam: '2027-01-20', exercises: true, ...extra }, T0);
+  S.addTopics(s, sj.id, Array.from({ length: n }, (_, i) => `Tema ${i + 1}`));
+  return { s, sj, ts: S.topicsOf(s, sj.id) };
+}
+const all = p => [...p.days.values()].flat();
+
+test('temas sin ejercicios no tienen tarea de ejercicios', () => {
+  const { s, ts } = setup();
+  S.setTopic(s, ts[0].id, { ex: false }); S.setTopic(s, ts[1].id, { ex: false });
+  const p = E.buildPlan(s, T0), ej = all(p).filter(k => k.kind === 'ejercicios').map(k => k.tid);
+  assert.ok(!ej.includes(ts[0].id) && !ej.includes(ts[1].id));
+  assert.ok(ej.includes(ts[2].id) && ej.includes(ts[4].id));
+});
+
+test('subapartados: cada uno es una tarea de la fase fija y cuenta por separado', () => {
+  const { s, sj } = setup({ exercises: false }, 0);
+  const [t] = S.addTopics(s, sj.id, [{ name: 'Tema 1', subs: ['1.1', '1.2', '1.3'] }]);
+  let p = E.buildPlan(s, T0);
+  const lec = all(p).filter(k => k.kind === 'lectura');
+  assert.equal(lec.length, 3);
+  assert.deepEqual(new Set(lec.map(k => k.sub)), new Set(t.subs.map(x => x.id)));
+  S.setFixed(s, t.id, 'lectura', T0, t.subs[0].id);
+  p = E.buildPlan(s, T0);
+  assert.equal(all(p).filter(k => k.kind === 'lectura').length, 2);
+});
+
+test('nota objetivo: un 10 acerca los repasos', () => {
+  assert.ok(E.iv({ target: 10 }, 3) < E.iv({ target: 7 }, 3));
+});
+
+test('recomendación: más temas o más nota = empezar antes; avisa si es tarde', () => {
+  const a = setup({ target: 7 }, 5), b = setup({ target: 10 }, 5), c = setup({ target: 10 }, 15);
+  const ra = E.recommend(a.s, a.sj, T0), rb = E.recommend(b.s, b.sj, T0), rc = E.recommend(c.s, c.sj, T0);
+  assert.ok(rb.latest < ra.latest && rc.latest <= rb.latest);
+  assert.ok(rb.reviews > ra.reviews);
+  const d = setup({ target: 10, exam: '2026-12-28' }, 15);
+  const rd = E.recommend(d.s, d.sj, T0);
+  assert.ok(rd.late && rd.fit < rd.reviews);
+});
+
+test('formato tipo test prioriza cuestionarios', () => {
+  const { s } = setup({ exercises: false, format: { test: true } }, 6);
+  const p = E.buildPlan(s, T0), ses = all(p).filter(k => k.kind === 'sesion');
+  const n = k => ses.filter(x => x.tech === k).length;
+  assert.ok(n('cuestionario') >= Math.max(...['recitar', 'flashcards', 'examen'].map(n)));
+});
+
+test('prompts para Claude: piden basarse en los apuntes', () => {
+  const { sj, ts } = setup({ format: { desarrollo: true } });
+  for (const k of Object.keys(E.PROMPTS)) assert.match(E.claudePrompt(sj, ts.slice(0, 1), k), /PEGA AQUÍ TUS APUNTES/);
+  assert.match(E.claudePrompt(sj, ts.slice(0, 1), 'flashcards'), /anverso;reverso/);
+  assert.match(E.indexPrompt(sj), /  - Subapartado/);
+});
+
+test('cromos: uno por día completado y uno cada 5 h; temporada primero', () => {
+  const s = S.emptyState();
+  let got = C.award(s.cards, { iso: '2026-12-19', dayDone: true, totalMin: 0 }, () => 0.1);
+  assert.equal(got.length, 1);
+  assert.equal(C.cardOf(got[0].card.id).set, 'navidad');
+  assert.equal(C.draw(s.cards, '2026-12-19', 0.9).set, 'base', 'a veces también sale de la colección normal');
+  assert.equal(S.awardCards(s, '2026-12-19', true).length, 0, 'el mismo día no repite');
+  S.addTime(s, { date: '2026-12-19', min: 610 });
+  assert.equal(S.awardCards(s, '2026-12-19', false).length, 2);
+  assert.deepEqual(C.activeSets('2027-02-02'), ['entroido']); // martes de Carnaval 2027: 9 feb (Pascua 28 mar)
+  assert.deepEqual(C.activeSets('2026-07-10'), ['verano']);
+  const back = S.importText(S.exportText(s));
+  assert.equal(C.ownedCount(back.cards), C.ownedCount(s.cards));
+});

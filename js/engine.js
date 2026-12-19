@@ -43,6 +43,31 @@ export const DEFAULT_FIXED = { lectura: 3, esquema: 4, ejercicios: 2 };
 export const DEFAULT_WEEK = [420, 420, 420, 420, 420, 420, 420];
 
 export const stepsOf = s => (s.exercises ? FIXED : FIXED.slice(0, 2));
+/** ¿Tiene ejercicios este tema? (si la asignatura los tiene, por defecto sí; se puede quitar tema a tema) */
+export const hasEx = (s, t) => !!s.exercises && t?.ex !== false;
+export const topicSteps = (s, t) => (hasEx(s, t) ? FIXED : FIXED.slice(0, 2));
+/** Partes de un tema para la fase fija: sus subapartados o, si no tiene, el tema entero. */
+export function unitsOf(t) {
+  const subs = (t.subs || []).filter(x => x && x.id);
+  return subs.length ? subs.map(x => ({ uid: `${t.id}:${x.id}`, sub: x, done: k => t.done?.[k] || x.done?.[k] || null })) : [{ uid: t.id, sub: null, done: k => t.done?.[k] || null }];
+}
+export const sizeOf = t => Math.min(4, Math.max(0.5, Number(t?.w) || 1));
+const r5 = m => Math.max(5, Math.round(m / 5) * 5);
+/** Minutos de un paso fijo para un tema (o una de sus partes). */
+export const fixedMin = (s, t, k, parts = 1) => r5(minOf(s, k) * sizeOf(t) / parts);
+/** Minutos de una sesión de repaso de un tema (los temas largos llevan más, sin pasar de 3 h). */
+export const sessMin = (s, t, tech) => Math.min(180, r5(minOf(s, 'sesion', tech) * sizeOf(t)));
+
+/* ---- tipo de examen y nota objetivo ---- */
+export const FORMATS = { test: { name: 'Tipo test', emoji: '☑️', pref: ['cuestionario'] }, cortas: { name: 'Preguntas cortas', emoji: '✏️', pref: ['flashcards', 'recitar'] },
+  desarrollo: { name: 'Desarrollo', emoji: '📝', pref: ['examen', 'recitar'] }, problemas: { name: 'Problemas', emoji: '🧮', pref: [] }, oral: { name: 'Oral', emoji: '🗣️', pref: ['recitar'] } };
+const prefOf = s => new Set(Object.keys(FORMATS).filter(k => s.format?.[k]).flatMap(k => FORMATS[k].pref));
+const practiceHeavy = s => !!s.format?.problemas && Object.keys(FORMATS).filter(k => s.format?.[k]).length === 1;
+/** Cuánto se acortan (o alargan) los intervalos según la nota objetivo: con un 10, más repasos y más juntos. */
+export const targetMul = s => { const g = Number(s.target) || 9; return g >= 10 ? 0.7 : g >= 9 ? 0.85 : g >= 8 ? 1 : g >= 7 ? 1.15 : 1.3; };
+export const iv = (s, level) => Math.max(1, Math.round(LADDER[Math.min(level, LADDER.length - 1)] * targetMul(s)));
+/** Nivel por debajo del cual un tema cuenta como «flojo» (más exigente cuanto más alta la nota objetivo). */
+export const weakLevel = s => ((Number(s.target) || 9) >= 9 ? 2 : 1);
 export const catOf = tech => TECHS[tech]?.cat || 'teoria';
 export const minOf = (s, kind, tech) => (kind === 'sesion' ? (catOf(tech) === 'practica' ? s.mins.practica : s.mins.sesion) : s.mins[kind] || 30);
 
@@ -65,9 +90,12 @@ export function chooseTech(s, hist, sameDay = new Set(), override = null, cat = 
   const theory = (s.techs || THEORY).filter(k => THEORY.includes(k));
   if (override && TECHS[override] && (catOf(override) === 'teoria' ? true : s.exercises)) return override;
   const lastCat = hist.length ? catOf(hist[hist.length - 1]) : 'practica';
-  const want = cat || (s.exercises && lastCat === 'teoria' ? 'practica' : 'teoria');
+  const prevCat = hist.length > 1 ? catOf(hist[hist.length - 2]) : 'teoria';
+  // con ejercicios: alterna teoría y práctica; si el examen es solo de problemas, dos de práctica por una de teoría
+  const want = cat || (!s.exercises ? 'teoria' : lastCat === 'teoria' ? 'practica' : practiceHeavy(s) && prevCat === 'teoria' && hist.length ? 'practica' : 'teoria');
   let pool = want === 'practica' ? PRACTICE.slice() : theory.length ? theory : ['recitar'];
-  const lastIdx = k => hist.lastIndexOf(k);
+  const pref = prefOf(s);
+  const lastIdx = k => hist.lastIndexOf(k) - (pref.has(k) ? 2 : 0); // lo que se parece al examen sale más a menudo
   let cand = pool.slice().sort((a, b) => lastIdx(a) - lastIdx(b) || pool.indexOf(a) - pool.indexOf(b));
   const prev = [...hist].reverse().find(k => catOf(k) === want);
   if (cand.length > 1) cand = cand.filter(k => k !== prev);
@@ -108,8 +136,9 @@ export function buildPlan(st, todayIso) {
   // minutos de tareas ya hechas hoy (para no meter tareas nuevas al terminar las previstas)
   let doneMin = 0;
   for (const s of subs) for (const t of topicsOf(s.id)) {
-    for (const k of FIXED) if (t.done?.[k] === todayIsoStr) doneMin += minOf(s, k);
-    for (const e of t.log || []) if (e.date === todayIsoStr) doneMin += minOf(s, 'sesion', e.tech);
+    const us = unitsOf(t);
+    for (const k of FIXED) for (const u of us) if (u.sub ? u.sub.done?.[k] === todayIsoStr : t.done?.[k] === todayIsoStr) doneMin += fixedMin(s, t, k, us.length);
+    for (const e of t.log || []) if (e.date === todayIsoStr) doneMin += sessMin(s, t, e.tech);
   }
   for (const m of st.mocks || []) if (m.date === todayIsoStr) { const s = subs.find(x => x.id === m.sid); if (s) doneMin += s.mins.simulacro; }
 
@@ -128,35 +157,42 @@ export function buildPlan(st, todayIso) {
       cursor = d;
       const block = { k, from: bd[0], to: bd[bd.length - 1] };
       blocks.push(block);
-      const pend = ts.filter(t => !t.done?.[k]);
-      const doneToday = ts.filter(t => t.done?.[k] === todayIsoStr).length;
+      const units = ts.filter(t => topicSteps(s, t).includes(k)).flatMap(t => unitsOf(t).map((u, _, all) => ({ ...u, t, parts: all.length })));
+      const pend = units.filter(u => !u.done(k));
+      const doneToday = units.filter(u => u.done(k) === todayIsoStr).length;
       let fut = bd.filter(x => x >= T);
       const late = !fut.length;
       if (late && pend.length) { // el bloque ya pasó: lo que falta, desde hoy y al mismo ritmo
-        const rate = Math.max(1, Math.ceil(ts.length / n));
+        const rate = Math.max(1, Math.ceil(units.length / n));
         fut = []; let x = T, g = 0;
         while (fut.length < Math.ceil((pend.length + doneToday) / rate) && g++ < 2000) { if (okFor(x, s.id)) fut.push(x); x++; }
       }
-      const lead = fut[0] === T ? doneToday : 0, slots = lead + pend.length;
-      pend.forEach((t, i) => {
-        let ideal = fut[Math.min(fut.length - 1, Math.floor((i + lead) * fut.length / slots))];
-        const p = prev.get(t.id);
+      const lead = fut[0] === T ? doneToday : 0;
+      // reparto por tiempo, no por número: un tema largo ocupa más hueco del bloque
+      const mins = pend.map(u => fixedMin(s, u.t, k, u.parts)), tot = mins.reduce((a, b) => a + b, 0) || 1;
+      const leadMin = lead ? units.filter(u => u.done(k) === todayIsoStr).reduce((a, u) => a + fixedMin(s, u.t, k, u.parts), 0) : 0;
+      let acc = leadMin;
+      pend.forEach((u, i) => {
+        const mid = acc + mins[i] / 2; acc += mins[i];
+        let ideal = fut[Math.min(fut.length - 1, Math.floor(mid * fut.length / (tot + leadMin)))];
+        const p = prev.get(u.uid);
         if (p != null && ideal <= p) { ideal = p + 1; let g = 0; while (!okFor(ideal, s.id) && g++ < 400) ideal++; }
-        prev.set(t.id, ideal);
-        fixedStatic.push({ s, t, k, ideal, deadline: late ? ideal : Math.max(ideal, block.to), release: late ? T : Math.max(T, block.from), late });
+        prev.set(u.uid, ideal);
+        fixedStatic.push({ s, t: u.t, uid: u.uid, sub: u.sub, k, min: mins[i], ideal, deadline: late ? ideal : Math.max(ideal, block.to), release: late ? T : Math.max(T, block.from), late });
       });
-      for (const t of ts) if (t.done?.[k]) prev.delete(t.id);
+      for (const u of units) if (u.done(k)) prev.delete(u.uid);
     }
     const fixedEnd = blocks.length ? blocks[blocks.length - 1].to : T;
     if (W != null && fixedEnd >= W) warnings.push({ type: 'fija-tarde', sid: s.id, day: fixedEnd });
     info.set(s.id, { E: e, W, blocks, fixedEnd });
     for (const t of ts) {
-      const steps = stepsOf(s);
-      const lastDone = steps.every(k => t.done?.[k]) ? Math.max(...steps.map(k => toDay(t.done[k]))) : null;
+      const steps = topicSteps(s, t), us = unitsOf(t);
+      const all = steps.every(k => us.every(u => u.done(k)));
+      const lastDone = all ? Math.max(...steps.flatMap(k => us.map(u => toDay(u.done(k))))) : null;
       const lg = sortLog(t.log);
       const level = levelOf(lg);
       const last = lg.length ? toDay(lg[lg.length - 1].date) : null;
-      topicInit.push({ s, t, E: e, W, level, last, lastDone, fail: lg.length ? lg[lg.length - 1].res === 1 : false, hist: lg.map(x => x.tech).filter(Boolean) });
+      topicInit.push({ s, sx: hasEx(s, t) ? s : { ...s, exercises: false }, t, E: e, W, level, last, lastDone, fail: lg.length ? lg[lg.length - 1].res === 1 : false, hist: lg.map(x => x.tech).filter(Boolean) });
     }
   }
 
@@ -165,14 +201,15 @@ export function buildPlan(st, todayIso) {
     const days = new Map(), load = new Map(), subjectsOn = new Map(), forcedOver = [], slipped = new Set();
     const push = k => { if (!days.has(k.day)) days.set(k.day, []); days.get(k.day).push(k); load.set(k.day, (load.get(k.day) || 0) + k.min); };
     const items = fixedStatic.map(x => ({ ...x, day: null }));
-    const byTopic = new Map();
-    for (const it of items) { if (!byTopic.has(it.t.id)) byTopic.set(it.t.id, []); byTopic.get(it.t.id).push(it); }
-    for (const l of byTopic.values()) l.forEach((it, i) => { it.prev = l[i - 1] || null; it.lastOfTopic = i === l.length - 1; });
+    const byUnit = new Map(), byTopic = new Map();
+    for (const it of items) { if (!byUnit.has(it.uid)) byUnit.set(it.uid, []); byUnit.get(it.uid).push(it); byTopic.set(it.t.id, (byTopic.get(it.t.id) || new Set()).add(it.uid)); }
+    for (const l of byUnit.values()) l.forEach((it, i) => { it.prev = l[i - 1] || null; it.lastOfUnit = i === l.length - 1; });
+    const unitsLeft = new Map([...byTopic].map(([k, v]) => [k, v.size])), entryMax = new Map();
     const act = topicInit.map(x => {
       const pending = byTopic.has(x.t.id);
-      const base = x.last != null ? x.last + LADDER[x.level] : null;
+      const base = x.last != null ? x.last + iv(x.s, x.level) : null;
       const due = pending ? null : base != null ? base : x.lastDone != null ? x.lastDone + 1 : T;
-      return { ...x, hist: x.hist.slice(), due, realDue: due, gap: x.last != null ? LADDER[x.level] : 0, base, override: x.t.next || null, lastDay: null };
+      return { ...x, hist: x.hist.slice(), due, realDue: due, gap: x.last != null ? iv(x.s, x.level) : 0, base, override: x.t.next || null, lastDay: null };
     });
     const actBy = new Map(act.map(a => [a.t.id, a]));
     const ready = (it, d) => it.day == null && it.release <= d && (!it.prev || (it.prev.day != null && it.prev.day < d));
@@ -184,9 +221,13 @@ export function buildPlan(st, todayIso) {
       const takeFixed = (it, why) => {
         it.day = d; subjects.add(it.s.id);
         if (d > it.deadline && !it.late) slipped.add(it.s.id);
-        push({ day: d, sid: it.s.id, tid: it.t.id, kind: it.k, tech: null, min: minOf(it.s, it.k), late: it.late || d > it.deadline || (why === 'due' && d > it.ideal && d === T), window: false });
-        if (it.lastOfTopic) { const a = actBy.get(it.t.id); if (a) { a.due = Math.max(a.base ?? 0, d + 1); a.realDue = a.due; a.gap = 0; } }
-        return minOf(it.s, it.k);
+        push({ day: d, sid: it.s.id, tid: it.t.id, sub: it.sub?.id || null, kind: it.k, tech: null, min: it.min, late: it.late || d > it.deadline || (why === 'due' && d > it.ideal && d === T), window: false });
+        if (it.lastOfUnit) {
+          const n = unitsLeft.get(it.t.id) - 1; unitsLeft.set(it.t.id, n); entryMax.set(it.t.id, Math.max(entryMax.get(it.t.id) ?? d, d));
+          const a = actBy.get(it.t.id);
+          if (a && n === 0) { a.due = Math.max(a.base ?? 0, entryMax.get(it.t.id) + 1); a.realDue = a.due; a.gap = 0; }
+        }
+        return it.min;
       };
       if (r) { // día de repaso de otra asignatura: solo lo de la fase fija de esa, si va muy tarde
         for (const it of items) if (it.s.id === r && ready(it, d) && it.deadline <= d) takeFixed(it, 'forced');
@@ -198,28 +239,28 @@ export function buildPlan(st, todayIso) {
       const fits = m => m <= hard() && m <= left + (balance ? m / 2 : 0);
       const canSub = sid => !maxS || subjects.has(sid) || subjects.size < maxS;
       // 1) lo que no puede esperar (fin del bloque)
-      for (const it of items) if (ready(it, d) && it.deadline <= d && minOf(it.s, it.k) <= hard()) left -= takeFixed(it, 'forced');
+      for (const it of items) if (ready(it, d) && it.deadline <= d && it.min <= hard()) left -= takeFixed(it, 'forced');
       if (maxS && subjects.size > maxS) forcedOver.push(d);
       // 2) lo que toca hoy o va con retraso
       const sameDay = new Map();
       const takeSession = a => {
         const sd = sameDay.get(a.s.id) || new Set();
-        const tech = chooseTech(a.s, a.hist, sd, a.override);
-        const m = minOf(a.s, 'sesion', tech);
+        const tech = chooseTech(a.sx, a.hist, sd, a.override);
+        const m = sessMin(a.s, a.t, tech);
         if (!fits(m) || !canSub(a.s.id) || a.lastDay === d) return false;
         left -= m; sd.add(tech); sameDay.set(a.s.id, sd); subjects.add(a.s.id);
         push({ day: d, sid: a.s.id, tid: a.t.id, kind: 'sesion', tech, min: m, late: d === T && a.realDue != null && a.realDue < T, window: false });
         a.hist.push(tech); a.override = null; a.lastDay = d;
-        a.level = step(a.level, 3); a.gap = LADDER[a.level]; a.due = d + a.gap;   // proyección: supone que te sale bien
+        a.level = step(a.level, 3); a.gap = iv(a.s, a.level); a.due = d + a.gap;   // proyección: supone que te sale bien
         return true;
       };
       const valid = a => a.due != null && (a.W == null || d < a.W) && (a.E == null || d < a.E);
       const due = [
-        ...items.filter(it => ready(it, d) && it.ideal <= d).map(it => ({ f: it, late: 1000 + d - it.ideal, E: E.get(it.s.id), pos: it.t.pos, o: 0 })), // la fase fija va primero
+        ...items.filter(it => ready(it, d) && it.ideal <= d).map(it => ({ f: it, late: 1000 + d - it.ideal, E: E.get(it.s.id), pos: it.t.pos + (it.sub ? 0.001 : 0), o: 0 })), // la fase fija va primero
         ...act.filter(a => valid(a) && a.due <= d).map(a => ({ a, late: d - a.due, E: a.E, pos: a.t.pos, o: 1, fail: a.fail && a.lastDay == null }))
       ].sort((x, y) => (y.fail ? 1 : 0) - (x.fail ? 1 : 0) || y.late - x.late || x.o - y.o || (x.a?.level ?? 0) - (y.a?.level ?? 0) || (x.E ?? 1e9) - (y.E ?? 1e9) || x.pos - y.pos);
       for (const x of due) {
-        if (x.f) { const m = minOf(x.f.s, x.f.k); if (m <= hard() && canSub(x.f.s.id)) left -= takeFixed(x.f, 'due'); }
+        if (x.f) { const m = x.f.min; if (m <= hard() && canSub(x.f.s.id)) left -= takeFixed(x.f, 'due'); }
         else takeSession(x.a);
       }
       // 3) si sobra tiempo respecto al objetivo, adelantar un poco
@@ -230,7 +271,7 @@ export function buildPlan(st, todayIso) {
         ].sort((x, y) => x.at - y.at || x.pos - y.pos);
         for (const x of early) {
           if (left <= 0) break;
-          if (x.f) { const m = minOf(x.f.s, x.f.k); if (fits(m) && canSub(x.f.s.id)) left -= takeFixed(x.f, 'early'); }
+          if (x.f) { const m = x.f.min; if (fits(m) && canSub(x.f.s.id)) left -= takeFixed(x.f, 'early'); }
           else takeSession(x.a);
         }
       }
@@ -259,18 +300,20 @@ export function buildPlan(st, todayIso) {
     if (!wd.length) { if (s.reviewDays > 0 && W >= T) warnings.push({ type: 'sin-repaso', sid: s.id, day: W }); continue; }
     const ts = topicsOf(s.id).map(t => {
       const a = actBy.get(t.id);
-      return { t, level: a?.level ?? levelOf(t.log), hist: a ? a.hist.slice() : sortLog(t.log).map(x => x.tech).filter(Boolean), override: t.next || null };
+      return { t, sx: hasEx(s, t) ? s : { ...s, exercises: false }, level: a?.level ?? levelOf(t.log), hist: a ? a.hist.slice() : sortLog(t.log).map(x => x.tech).filter(Boolean), override: t.next || null };
     }).sort((x, y) => x.level - y.level || x.t.pos - y.t.pos);
+    const firstTech = s.format?.test && !s.format?.desarrollo ? 'cuestionario' : 'examen';
     const mock = s.past && !(st.mocks || []).some(m => m.sid === s.id && toDay(m.date) >= W - 7);
     wd.forEach((d, r) => {
       let left = cap(d) - (load.get(d) || 0) - (d === T ? doneMin : 0);
       if (mock && r === 0) { push({ day: d, sid: s.id, tid: null, kind: 'simulacro', tech: null, min: s.mins.simulacro, late: false, window: true }); left -= s.mins.simulacro; }
-      const sd = new Set(r === 0 && (s.techs || THEORY).includes('examen') ? ['examen'] : []);
-      const practiceDay = s.exercises && r % 2 === 0;
-      for (const x of ts) {
+      const sd = new Set(r === 0 && (s.techs || THEORY).includes(firstTech) ? [firstTech] : []);
+      const practiceDay = s.exercises && (practiceHeavy(s) ? r % 3 !== 2 : r % 2 === 0);
+      const round = r > 0 && (Number(s.target) || 9) >= 9 ? [...ts, ...ts.filter(x => x.level < weakLevel(s))] : ts; // con nota alta, los flojos dos veces
+      for (const x of round) {
         if (d === T && (x.t.log || []).some(l => l.date === fromDay(T))) continue;
-        const tech = chooseTech(s, x.hist, sd, x.override, practiceDay ? 'practica' : 'teoria');
-        const m = minOf(s, 'sesion', tech);
+        const tech = chooseTech(x.sx, x.hist, sd, x.override, practiceDay && hasEx(s, x.t) ? 'practica' : 'teoria');
+        const m = sessMin(s, x.t, tech);
         if (m > left) continue;
         left -= m; sd.add(tech); x.hist.push(tech); x.override = null;
         push({ day: d, sid: s.id, tid: x.t.id, kind: 'sesion', tech, min: m, late: false, window: true });
@@ -303,20 +346,124 @@ export function phaseOf(st, s, todayIso) {
   if (s.exam && toDay(s.exam) - (s.reviewDays || 0) <= T) return 'repaso';
   const ts = (st.topics || []).filter(t => t.sid === s.id);
   if (!ts.length) return 'vacia';
-  return ts.every(t => stepsOf(s).every(k => t.done?.[k])) ? 'variable' : 'fija';
+  return ts.every(t => topicSteps(s, t).every(k => unitsOf(t).every(u => u.done(k)))) ? 'variable' : 'fija';
 }
 
 /** Prompt para pedir a Claude material para una sesión (preguntas, tarjetas, ejercicios). */
-export function claudePrompt(s, topics, tech) {
-  const names = topics.map(t => `«${t.name}»`).join(', ');
-  const base = `Estudio ${s.name} (Biotecnología, universidad). `;
+/** Tipos de prompt para Claude (además de las técnicas de repaso). */
+export const PROMPTS = {
+  flashcards: { name: 'Flashcards (Anki)', emoji: '🃏' },
+  mapa: { name: 'Mapa mental', emoji: '🧠' },
+  esquema: { name: 'Esquema', emoji: '🗂️' },
+  cuestionario: { name: 'Test', emoji: '☑️' },
+  examen: { name: 'Preguntas de examen', emoji: '📝' },
+  recitar: { name: 'Puntos para recitar', emoji: '🗣️' },
+  feynman: { name: 'Explícamelo (Feynman)', emoji: '💡' },
+  nuevos: { name: 'Ejercicios nuevos', emoji: '🧮' },
+  rehacer: { name: 'Revisar ejercicios', emoji: '🔁' }
+};
+const NOTES = '[PEGA AQUÍ TUS APUNTES DE ESTE TEMA]';
+/**
+ * Prompt listo para copiar en Claude. Todo se basa SOLO en los apuntes que pegues: así lo que
+ * estudias coincide con lo que te van a preguntar, y Claude marca lo que falta en vez de inventarlo.
+ */
+export function claudePrompt(s, topics, tech, opts = {}) {
+  const names = topics.map(t => `«${t.name}»${opts.sub ? ` (apartado «${opts.sub}»)` : ''}`).join(', ');
+  const fm = Object.keys(FORMATS).filter(k => s.format?.[k]).map(k => FORMATS[k].name.toLowerCase());
+  const g = Number(s.target) || 9;
+  const ctx = `Eres mi profesor/a particular de ${s.name} (grado en Biotecnología). Estoy preparando ${names}` +
+    (fm.length ? ` para un examen de ${fm.join(' + ')}` : '') + ` y mi objetivo es un ${g}.`;
+  const rules = `Reglas:
+- Usa SOLO la información de mis apuntes (abajo). Si algo importante parece faltar o estar mal, márcalo con ⚠️ al final en vez de inventarlo.
+- Español, pero conserva los términos científicos en inglés cuando sea lo habitual (p. ej. «primer», «knockout», «western blot»).
+- Nivel universitario: no simplifiques hasta perder rigor.`;
   const ask = {
-    recitar: `Dame una lista de 8-10 puntos clave que debería ser capaz de explicar de memoria sobre ${names}, ordenados como en un esquema. No me des las respuestas desarrolladas: solo los puntos, para comprobarme después.`,
-    cuestionario: `Hazme un cuestionario de 15 preguntas sobre ${names}: 10 tipo test (4 opciones, una correcta) y 5 de respuesta corta. Pon las soluciones al final, separadas, para que pueda responder antes de mirarlas.`,
-    examen: `Hazme 4 preguntas de examen universitario sobre ${names}, del estilo de las de desarrollo o razonamiento (no de memoria pura). Al final, separado, un guion de lo que debería incluir una respuesta de 10.`,
-    flashcards: `Hazme 20 flashcards sobre ${names} en formato «pregunta ; respuesta», una por línea, con respuestas cortas. Que haya conceptos, relaciones y algún «¿por qué…?», no solo definiciones.`,
-    rehacer: `Voy a rehacer ejercicios de ${names}. Dame una lista de comprobación de los pasos y errores típicos en este tipo de ejercicios para revisar mis soluciones.`,
-    nuevos: `Invéntame 3 ejercicios nuevos sobre ${names}, de dificultad creciente y del estilo de un examen universitario, con datos numéricos realistas. Pon las soluciones paso a paso al final, separadas.`
-  }[tech] || `Ayúdame a repasar ${names}.`;
-  return `${base}${ask}\nSi algo de lo que necesitas depende de mi temario concreto y no lo sabes, dímelo en vez de inventarlo.`;
+    flashcards: `Crea flashcards para Anki siguiendo los principios de información mínima:
+- Una sola idea por tarjeta (atómicas); nada de listas largas en el reverso (si hay una lista, pártela en varias tarjetas).
+- Mezcla tipos: definición ↔ término, mecanismo («¿cómo…?»), causa («¿por qué…?»), comparación («diferencia entre X e Y»), función, y datos clave (enzimas, genes, condiciones).
+- Pregunta precisa con una única respuesta correcta; reverso de máximo 1-2 líneas.
+- Cubre todo el tema en proporción a su importancia (unas ${Math.max(15, 12 * topics.length)}-${Math.max(30, 25 * topics.length)} tarjetas).
+Formato de salida: un bloque de código con una tarjeta por línea «anverso;reverso» (sin cabecera), listo para importar en Anki con separador punto y coma. No uses «;» dentro del texto.`,
+    mapa: `Haz un mapa mental del tema:
+- Nodo central = el tema; 4-7 ramas principales = los grandes bloques; 2-3 niveles más como máximo.
+- Palabras clave, no frases. Añade las relaciones importantes entre ramas (causa → efecto, regula, se opone a) en una lista aparte de «conexiones».
+Formato: un bloque de código Mermaid \`mindmap\` (que pueda pegar en mermaid.live o Obsidian) y debajo la lista de conexiones.`,
+    esquema: `Haz un esquema jerárquico para estudiar:
+- Numeración 1., 1.1., 1.1.1 siguiendo el orden lógico del tema (no necesariamente el de mis apuntes si están desordenados; avísame si lo cambias).
+- Cada punto en una línea, con lo esencial en **negrita**; procesos como secuencias de pasos con →; comparaciones como tabla.
+- Al final: «5 cosas que seguro que preguntan» y los errores típicos de alumnos en este tema.`,
+    cuestionario: `Hazme un test de ${fm.includes('tipo test') ? 20 : 15} preguntas al estilo de un examen universitario:
+- 4 opciones, una sola correcta; distractores plausibles (errores conceptuales típicos, no opciones absurdas).
+- Mezcla memoria, comprensión y aplicación (casos, datos, «qué pasaría si…»); dificultad progresiva.
+- No me des las soluciones hasta que te conteste. Después corrígeme explicando por qué cada opción incorrecta lo es.`,
+    examen: `Hazme 4 preguntas de examen de desarrollo/razonamiento (no de memoria pura), como las pondría un profesor universitario.
+Espera a que responda. Luego corrígeme con una rúbrica sobre 10: qué ideas clave puntúan, qué me faltó, qué sobra, y cómo sería una respuesta de 10 (estructura + contenido) en máximo 15 líneas.`,
+    recitar: `Dame la lista de 8-12 puntos clave que debería poder explicar de memoria, en orden de esquema, solo como títulos (sin desarrollar).
+Después yo te los recito uno a uno: corrígeme lo que diga mal o incompleto y pregúntame un «¿por qué?» de seguimiento en cada uno.`,
+    feynman: `Vamos a usar la técnica Feynman: te explicaré el tema como si fueras un compañero de primero. Hazme de alumno curioso:
+- Pregúntame las dudas que tendría alguien que no sabe nada, de una en una.
+- Cuando use jerga sin explicarla o me salte un paso lógico, páralo y pídeme que lo aclare.
+- Al final, resume mis lagunas y errores (comparando con los apuntes) y qué repasar.`,
+    nuevos: `Invéntame 4 ejercicios nuevos de este tema, del estilo de examen universitario y dificultad creciente, con datos realistas.
+Dame solo los enunciados. Cuando te mande mis soluciones, corrígelas paso a paso señalando el primer error y el razonamiento correcto.`,
+    rehacer: `Voy a rehacer ejercicios del tema. Dame:
+1) los tipos de ejercicio que salen en estos apuntes y el procedimiento general de cada uno;
+2) una lista de comprobación de errores típicos (unidades, factores de dilución, signos, supuestos…).
+Luego revisaré contigo mis soluciones.`
+  }[tech] || `Ayúdame a repasar el tema con preguntas activas, de una en una.`;
+  return `${ctx}\n\n${ask}\n\n${rules}\n\nMis apuntes:\n${NOTES}`;
+}
+
+/** Prompt para sacar el índice de la asignatura en el formato que entiende la app. */
+export function indexPrompt(s) {
+  return `Te paso el temario/índice/guía docente de ${s?.name || 'una asignatura'} (grado en Biotecnología). Devuélveme SOLO el índice en este formato exacto, sin nada más, dentro de un bloque de código:
+Tema 1. Título del tema
+  - Subapartado
+  - Subapartado
+Tema 2. Título del tema
+  - Subapartado
+
+Reglas:
+- Un tema por línea; sus subapartados debajo con dos espacios y guion.
+- Agrupa en subapartados de un tamaño estudiable en una sesión (unas 1-2 h); si un apartado es enorme divídelo, si hay muchos minúsculos júntalos.
+- Usa los títulos de mi documento; no añadas temas que no estén.
+- Conserva los términos en inglés cuando sea lo habitual.
+
+Mi documento:
+[PEGA AQUÍ EL ÍNDICE, LA GUÍA DOCENTE O LAS DIAPOSITIVAS]`;
+}
+
+/* ---- cuándo empezar ---- */
+/** Repasos espaciados por tema (fase variable) y días de repaso final según la nota objetivo (heurística). */
+export const reviewsFor = g => (g >= 10 ? 5 : g >= 8 ? 4 : g >= 7 ? 3 : 2);
+export const reviewDaysFor = g => (g >= 10 ? 4 : g >= 8 ? 3 : 2);
+/**
+ * Recomienda cuándo empezar como muy tarde y cuántos días dar a cada bloque de la fase fija,
+ * para que cada tema llegue al examen con los repasos espaciados que pide tu nota objetivo.
+ * Cuenta con tus horas, tu ritmo y cuántas asignaturas compartes a la vez.
+ */
+export function recommend(st, s, todayIso) {
+  const T = toDay(todayIso);
+  const ts = (st.topics || []).filter(t => t.sid === s.id);
+  if (!s.exam || !ts.length) return null;
+  const E = toDay(s.exam), g = Number(s.target) || 9;
+  const factor = Math.min(1, Math.max(0.5, Number(st.settings?.factor) || 1));
+  const week = st.week || DEFAULT_WEEK, avg = week.reduce((a, b) => a + b, 0) / 7 * factor;
+  const others = (st.subjects || []).filter(x => x.id !== s.id && x.exam && toDay(x.exam) > T).length;
+  const share = Math.max(30, avg / Math.max(1, Math.min(st.settings?.maxSubjects || 3, others + 1)));
+  const fixed = {}; let fixedDays = 0;
+  for (const k of stepsOf(s)) {
+    // solo lo que queda por hacer (los subapartados cuentan por separado)
+    const total = ts.filter(t => topicSteps(s, t).includes(k)).reduce((a, t) => { const us = unitsOf(t); return a + us.filter(u => !u.done(k)).length * fixedMin(s, t, k, us.length); }, 0);
+    if (!total) { fixed[k] = s.fixed?.[k] || 1; continue; }
+    fixed[k] = Math.min(30, Math.max(1, Math.ceil(total / (share * 0.85))));
+    fixedDays += fixed[k];
+  }
+  const R = reviewsFor(g), rd = reviewDaysFor(g);
+  let varDays = 1; for (let i = 1; i < R; i++) varDays += iv(s, i);
+  const need = Math.ceil((fixedDays + varDays) * 1.15) + rd; // +15 % por días libres e imprevistos
+  const start = E - need, late = start < T;
+  let fit = R;
+  if (late) { const avail = E - rd - T - Math.ceil(fixedDays * 1.15); fit = 0; let acc = 1; while (fit < R && acc <= avail) { fit++; acc += iv(s, fit); } }
+  return { start: fromDay(Math.max(T, start)), latest: fromDay(start), late, fixed, reviewDays: rd, reviews: R, fit, perDay: Math.round(share), need };
 }

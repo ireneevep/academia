@@ -2,10 +2,11 @@
    El plan se recalcula en cada cambio (engine.js), así que se adapta solo a lo que haces. */
 import * as E from './engine.js';
 import * as S from './store.js';
+import * as C from './cards.js';
 
-const VERSION = '5.1.0';
+const VERSION = '5.2.0';
 let state, today, plan;
-const ui = { view: 'hoy', sid: null, stack: [], sheet: null, calMonth: null, calDay: null, calMode: 'plan', heatYear: null, animate: false, lastPhase: null };
+const ui = { view: 'hoy', sid: null, stack: [], sheet: null, calMonth: null, calDay: null, calMode: 'plan', heatYear: null, animate: false, lastPhase: null, hday: null, reveal: null };
 
 /* ------------------------------------------------------------ utilidades */
 const $ = s => document.querySelector(s);
@@ -37,6 +38,8 @@ function rel(iso) {
 }
 const subj = id => S.subjectOf(state, id) || { id, name: '—', color: '#999', mins: E.DEFAULT_MINS };
 const tName = id => S.topicOf(state, id)?.name || 'Tema';
+const subName = (tid, sub) => S.topicOf(state, tid)?.subs.find(x => x.id === sub)?.name || '';
+const unitName = (tid, sub) => (sub ? `${shortName(tName(tid))} · ${subName(tid, sub)}` : tName(tid));
 const dot = c => `<i class="dot" style="--c:${esc(c)}"></i>`;
 const chev = `<svg class="chev" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const taskName = g => (g.kind === 'sesion' ? E.TECHS[g.tech]?.name : g.kind === 'simulacro' ? 'Simulacro de examen' : E.FIXED_INFO[g.kind].name);
@@ -53,35 +56,47 @@ async function init() {
   document.addEventListener('change', onChange);
   document.addEventListener('touchstart', () => {}, { passive: true });
   sheetDrag();
+  daySwipe();
   addEventListener('scroll', () => $('#top').classList.toggle('scrolled', scrollY > 24), { passive: true });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (S.todayISO() !== today) { today = S.todayISO(); render(); maybeAskFeel(); } tick(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (S.todayISO() !== today) { today = S.todayISO(); ui.hday = null; render(); maybeAskFeel(); } tick(); });
   registerSW();
   setInterval(tick, 1000); tick();
   maybeAskFeel();
+  if (checkCards().length) S.save(state);
 }
 
 async function commit(msg) {
   render();
   if (ui.sheet) renderSheet();
+  const got = checkCards();
   await S.save(state);
-  if (msg) toast(msg);
+  if (msg && !got.length) toast(msg);
 }
+/** Cromos: uno por terminar lo que tocaba hoy y otro por cada 5 h estudiadas. */
+function checkCards() {
+  if (!state.subjects.length) return [];
+  const left = (plan.days.get(plan.T) || []).length, done = doneToday().length;
+  const got = S.awardCards(state, today, !left && done > 0);
+  if (got.length) { ui.reveal = [...(ui.reveal || []), ...got]; if (!ui.sheet) showReveal(); else toast('🃏 ¡Cromo nuevo! Te lo enseño al cerrar'); }
+  return got;
+}
+function showReveal() { if (!ui.reveal?.length) return; ui.sheet = { kind: 'reveal', list: ui.reveal }; ui.reveal = null; renderSheet(); navigator.vibrate?.(60); }
 
 /* ------------------------------------------------------------ render */
 const TABS = ['hoy', 'calendario', 'asignaturas', 'ajustes'];
 function render() {
   plan = E.buildPlan(state, today);
   const v = ui.view;
-  const html = v === 'hoy' ? viewHoy() : v === 'calendario' ? viewCal() : v === 'asignaturas' ? viewSubjects() : v === 'asignatura' ? viewSubject() : viewSettings();
+  const html = v === 'hoy' ? viewHoy() : v === 'calendario' ? viewCal() : v === 'asignaturas' ? viewSubjects() : v === 'asignatura' ? viewSubject() : v === 'cromos' ? viewAlbum() : viewSettings();
   main.innerHTML = html;
-  const sub = v === 'asignatura';
+  const sub = v === 'asignatura' || v === 'cromos';
   $('#back').hidden = !sub;
-  $('#ttl').textContent = sub ? subj(ui.sid).name : cap1(v);
+  $('#ttl').textContent = v === 'asignatura' ? subj(ui.sid).name : v === 'cromos' ? 'Cromos' : cap1(v);
   $('#top').classList.toggle('sub', sub);
-  $('#topAct').innerHTML = sub ? `<button class="pill-btn" data-act="subj-edit">Editar</button>` : (v === 'hoy' || v === 'calendario') && state.subjects.length ? `<button class="icon-btn plus" data-act="log-new" aria-label="Registrar una sesión"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button>` : '';
+  $('#topAct').innerHTML = v === 'cromos' ? '' : sub ? `<button class="pill-btn" data-act="subj-edit">Editar</button>` : (v === 'hoy' || v === 'calendario') && state.subjects.length ? `<button class="icon-btn plus" data-act="log-new" aria-label="Registrar una sesión"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button>` : '';
   document.body.classList.toggle('sub', sub);
   const tabs = [...document.querySelectorAll('.tabs button')];
-  tabs.forEach((b, i) => { const on = b.dataset.tab === v || (sub && b.dataset.tab === 'asignaturas'); if (on) { b.setAttribute('aria-current', 'page'); $('#tabs').style.setProperty('--i', i); } else b.removeAttribute('aria-current'); });
+  tabs.forEach((b, i) => { const on = b.dataset.tab === v || (v === 'asignatura' && b.dataset.tab === 'asignaturas') || (v === 'cromos' && b.dataset.tab === 'hoy'); if (on) { b.setAttribute('aria-current', 'page'); $('#tabs').style.setProperty('--i', i); } else b.removeAttribute('aria-current'); });
   if (ui.animate) { main.classList.remove('nav'); void main.offsetWidth; main.classList.add('nav'); ui.animate = false; }
 }
 function go(view, extra = {}) {
@@ -92,19 +107,23 @@ function go(view, extra = {}) {
 function back() { Object.assign(ui, ui.stack.pop() || { view: 'hoy' }, { animate: true }); render(); }
 
 /* ------------------------------------------------------------ HOY */
-function doneToday() {
+function doneToday(day = today) {
   const out = [];
   for (const t of state.topics) {
     const s = subj(t.sid);
-    for (const k of E.FIXED) if (t.done[k] === today) out.push({ sid: t.sid, tid: t.id, kind: k, min: E.minOf(s, k), label: `${E.FIXED_INFO[k].emoji} ${E.FIXED_INFO[k].name}` });
-    for (const e of t.log) if (e.date === today) out.push({ sid: t.sid, tid: t.id, kind: 'sesion', min: E.minOf(s, 'sesion', e.tech), label: `${E.TECHS[e.tech]?.emoji || '🔁'} ${E.TECHS[e.tech]?.name || 'Repaso'}`, res: e.res });
+    for (const k of E.FIXED) {
+      const lab = `${E.FIXED_INFO[k].emoji} ${E.FIXED_INFO[k].name}`;
+      if (t.subs.length) { for (const x of t.subs) if (x.done[k] === day) out.push({ sid: t.sid, tid: t.id, kind: k, min: E.fixedMin(s, t, k, t.subs.length), label: lab, sub: x.name }); }
+      else if (t.done[k] === day) out.push({ sid: t.sid, tid: t.id, kind: k, min: E.fixedMin(s, t, k), label: lab });
+    }
+    for (const e of t.log) if (e.date === day) out.push({ sid: t.sid, tid: t.id, kind: 'sesion', min: E.sessMin(s, t, e.tech), label: `${E.TECHS[e.tech]?.emoji || '🔁'} ${E.TECHS[e.tech]?.name || 'Repaso'}`, res: e.res });
   }
-  for (const m of state.mocks) if (m.date === today) out.push({ sid: m.sid, tid: null, kind: 'simulacro', min: subj(m.sid).mins.simulacro, label: '🎯 Simulacro', grade: m.grade });
+  for (const m of state.mocks) if (m.date === day) out.push({ sid: m.sid, tid: null, kind: 'simulacro', min: subj(m.sid).mins.simulacro, label: '🎯 Simulacro', grade: m.grade });
   return out;
 }
 function groupRow(g, day) {
   const s = subj(g.sid);
-  const names = g.tasks.map(k => (k.tid ? tName(k.tid) : 'Examen de otro año'));
+  const names = g.tasks.map(k => (k.tid ? unitName(k.tid, k.sub) : 'Examen de otro año'));
   const tag = g.late ? '<span class="tag bad">atrasada</span>' : g.window ? '<span class="tag">repaso final</span>' : '';
   return `<button class="trow" data-act="group" data-day="${day}" data-key="${esc(g.key)}" style="--c:${esc(s.color)}">
     <span class="temo" aria-hidden="true">${taskEmoji(g)}</span>
@@ -115,9 +134,23 @@ function bySubject(groups, day) {
   const order = [...new Set(groups.map(g => g.sid))];
   return order.map(sid => { const s = subj(sid); return `<section class="card sgroup"><h3 class="sgh">${dot(s.color)}${esc(s.name)}</h3><div class="trows">${groups.filter(g => g.sid === sid).map(g => groupRow(g, day)).join('')}</div></section>`; }).join('');
 }
+function strip(sel) {
+  const T = plan.T, mins = S.minutesByDay(state, Date.now(), today);
+  const exams = new Map(state.subjects.filter(s => s.exam).map(s => [E.toDay(s.exam), s]));
+  let h = '';
+  for (let d = sel - 3; d <= sel + 3; d++) {
+    const iso = E.fromDay(d), ex = exams.get(d), l = d >= T ? plan.days.get(d) || [] : [];
+    const sids = d >= T ? [...new Set(l.map(k => k.sid))] : [...new Set(doneToday(iso).map(k => k.sid))];
+    const v = d < T ? mins.get(iso) || 0 : d === T ? Math.max(mins.get(iso) || 0, l.reduce((a, k) => a + k.min, 0)) : l.reduce((a, k) => a + k.min, 0);
+    const cls = ['sd', d === T && 'today', d === sel && 'sel', d < T && 'past', ex && 'exam'].filter(Boolean).join(' ');
+    h += `<button class="${cls}" data-act="h-day" data-d="${d}"${ex ? ` style="--c:${esc(ex.color)}"` : ''}><small>${DSHORT[E.weekday(d)]}</small><b>${P(iso)[2]}</b><span class="dots">${ex ? '📝' : sids.slice(0, 3).map(id => dot(subj(id).color)).join('')}</span><em>${ex ? 'examen' : v ? `${String(Math.round(v / 6) / 10).replace('.', ',')} h` : plan.cap(d) === 0 && d >= T ? 'libre' : ''}</em></button>`;
+  }
+  return `<nav class="strip" aria-label="Semana">${h}</nav>`;
+}
 function viewHoy() {
   const T = plan.T;
-  const head = `<header class="hero"><p class="eyebrow">${cap1(dlong(today))}</p><h1 class="lt">Hoy</h1></header>`;
+  if (ui.hday != null && ui.hday !== T) return viewOtherDay(ui.hday);
+  const head = `<header class="hero"><p class="eyebrow">${cap1(dlong(today))}</p><h1 class="lt">Hoy</h1></header>` + (state.subjects.length ? strip(T) : '');
   if (!state.subjects.length) return head + `<section class="card welcome"><span class="big">📚</span><b>Empieza por una asignatura</b>
     <p>Pon la fecha del examen y sus temas. Decide en cuántos días quieres leerlo todo y en cuántos hacer los esquemas (la <b>fase fija</b>); a partir de ahí la app te dice cada día qué repasar y con qué técnica (la <b>fase variable</b>).</p>
     <button class="btn" data-act="subj-new">Añadir asignatura</button></section>`;
@@ -148,14 +181,65 @@ function viewHoy() {
     let nd = null; for (let d = T + 1; d <= plan.horizon; d++) if ((plan.days.get(d) || []).length) { nd = d; break; }
     if (nd != null) html += `<h2 class="sh">Adelantar <small>${rel(E.fromDay(nd))}</small></h2>` + bySubject(E.groupTasks(plan.days.get(nd)).slice(0, 4), nd);
   }
+  html += albumRow();
   return html;
 }
+function albumRow() {
+  const vis = visibleSets(), tot = C.CARDS.filter(c => vis.includes(c.set)).length, n = C.CARDS.filter(c => vis.includes(c.set) && state.cards.owned[c.id]).length;
+  const seas = C.activeSets(today).map(k => C.SETS[k]);
+  return `<button class="card albumrow" data-act="album"><span class="aem">🃏</span><span class="tl"><b>Tus cromos <small>${n} de ${tot}</small></b><small>${seas.length ? `${seas.map(x => `${x.emoji} ${x.name}`).join(' · ')}: ¡colección de temporada!` : 'Uno por terminar el día y otro cada 5 h estudiadas'}</small></span>${chev}</button>`;
+}
+function viewOtherDay(d) {
+  const T = plan.T, iso = E.fromDay(d);
+  const name = d === T + 1 ? 'Mañana' : d === T - 1 ? 'Ayer' : cap1(DAYS[E.weekday(d)]);
+  let html = `<header class="hero"><p class="eyebrow">${cap1(dlong(iso))} · ${rel(iso)}</p><h1 class="lt">${name}</h1></header>${strip(d)}`;
+  const ex = state.subjects.find(s => s.exam === iso);
+  if (ex) html += `<div class="banner" style="--c:${esc(ex.color)}"><b>📝 Examen de ${esc(ex.name)}</b><span>¡Mucha suerte!</span></div>`;
+  if (d < T) {
+    const done = doneToday(iso), studied = S.minutesByDay(state).get(iso) || 0;
+    html += `<section class="card sum"><div class="sumrow studied"><span>⏱ Estudiaste <b>${fmtMin(studied)}</b></span>${state.cards.days[iso] ? '<small>🃏 día completado</small>' : ''}</div></section>`;
+    html += done.length ? `<h2 class="sh">Lo que hiciste</h2><section class="card list">${done.map(x => `<button class="row" data-act="topic" data-id="${x.tid || ''}"${x.tid ? '' : ' disabled'}>${dot(subj(x.sid).color)}<span class="tl"><b>${esc(x.label)}</b><small>${x.tid ? esc(x.sub ? `${shortName(tName(x.tid))} · ${x.sub}` : tName(x.tid)) : esc(subj(x.sid).name)}</small></span><span class="res">${x.res ? E.RESULTS[x.res].emoji : '✓'}</span></button>`).join('')}</section>` : '<section class="card empty"><span class="big">🌿</span><p>No registraste tareas ese día.</p></section>';
+  } else {
+    const l = plan.days.get(d) || [], cap = plan.cap(d), load = l.reduce((a, k) => a + k.min, 0), r = plan.reserved.get(d);
+    if (r && !ex) html += `<div class="banner" style="--c:${esc(subj(r).color)}"><b>Día de repaso de ${esc(subj(r).name)}</b><span>Solo esta asignatura.</span></div>`;
+    if (!ex) html += `<section class="card sum"><div class="sumrow"><span>Previsto: <b>${fmtMin(load)}</b>${cap ? ` de ${fmtMin(cap)}` : ''}</span><small>${cap ? '' : 'día libre'}</small></div>${cap ? `<div class="bar ghost"><i style="width:${Math.min(100, Math.round(load / cap * 100))}%"></i></div>` : ''}</section>`;
+    if (l.length) html += bySubject(E.groupTasks(l), d);
+    else if (!ex) html += `<section class="card empty"><span class="big">${cap ? '☕' : '🌿'}</span><p>${cap ? 'Nada previsto (por ahora).' : 'Día libre.'}</p></section>`;
+    html += `<p class="hint">Supone que los repasos de antes te salen bien; si no, el plan se reajusta solo. Puedes adelantar cualquier tarea tocándola.</p>`;
+  }
+  html += `<button class="btn tint wide addbtn" data-act="h-day" data-d="${T}">Volver a hoy</button>`;
+  return html;
+}
+/* ------------------------------------------------------------ CROMOS */
+function visibleSets() { const act = C.activeSets(today); return [...act, ...Object.keys(C.SETS).filter(k => !act.includes(k) && (k === 'base' || C.CARDS.some(c => c.set === k && state.cards.owned[c.id])))]; }
+const fmtMD = ([m, d]) => `${d} ${MSHORT[m - 1]}`;
+function viewAlbum() {
+  const vis = visibleSets(), act = C.activeSets(today), own = state.cards.owned;
+  let html = `<header class="hero"><p class="eyebrow">${C.ownedCount(state.cards) === 1 ? '1 cromo' : `${C.ownedCount(state.cards)} cromos`}</p><h1 class="lt">Cromos</h1></header>
+    <p class="hint first">Premian la constancia, no la cantidad: uno por cada día en que terminas lo que tocaba y otro por cada 5 h estudiadas (cronómetro o <b>+</b>). En temporada salen cromos especiales.</p>`;
+  for (const k of vis) {
+    const set = C.SETS[k], cs = C.CARDS.filter(c => c.set === k), n = cs.filter(c => own[c.id]).length;
+    html += `<h2 class="sh">${set.emoji} ${set.name} <small>${n}/${cs.length}${act.includes(k) && k !== 'base' ? ' · ¡ahora!' : ''}</small></h2><section class="cgrid${k !== 'base' ? ' seas' : ''}">${cs.map(c => own[c.id] ? `<button class="ccard" data-act="card" data-k="${c.id}"><span>${c.emoji}</span><b>${esc(c.name)}</b>${own[c.id].n > 1 ? `<i>×${own[c.id].n}</i>` : ''}</button>` : `<span class="ccard off"><span>?</span></span>`).join('')}</section>`;
+  }
+  const next = Object.entries(C.SETS).filter(([k]) => !vis.includes(k));
+  if (next.length) html += `<h2 class="sh">Otras temporadas</h2><section class="card list">${next.map(([k, x]) => `<div class="row"><span class="aem sm">${x.emoji}</span><span class="tl"><b>${x.name}</b><small>${x.carnaval ? 'los días de Entroido' : `del ${fmtMD(x.from)} al ${fmtMD(x.to)}`} · ${C.CARDS.filter(c => c.set === k).length} cromos</small></span></div>`).join('')}</section>`;
+  html += `<p class="hint">Las curiosidades son hechos bien establecidos; aun así, si alguna no te cuadra con lo que dais en clase, fíate de tus apuntes.</p>`;
+  return html;
+}
+const bigCard = (c, extra = '') => `<div class="bigcard${c.set !== 'base' ? ' seas' : ''}"><span class="bce">${c.emoji}</span><small>${C.SETS[c.set].emoji} ${C.SETS[c.set].name}</small><b>${esc(c.name)}</b><p>${esc(c.fact)}</p>${extra}</div>`;
+function revealSheet() {
+  const list = ui.sheet.list;
+  return `<h2 class="center">${list.length > 1 ? `¡${list.length} cromos nuevos!` : '¡Cromo nuevo!'}</h2>
+    <div class="reveal">${list.map(g => bigCard(g.card, g.dup ? `<em>Repetido · ya tienes ${state.cards.owned[g.card.id].n}</em>` : '<em class="new">Nuevo</em>')).join('')}</div>
+    <div class="actions"><button class="btn sec" data-act="album">Ver álbum</button><button class="btn" data-act="close">¡Genial!</button></div>`;
+}
+function cardSheet() { const c = C.cardOf(ui.sheet.id), o = state.cards.owned[c.id]; return bigCard(c, `<em>Conseguido el ${dshort(o.date)}${o.n > 1 ? ` · ×${o.n}` : ''}</em>`) + `<div class="actions"><button class="btn sec wide" data-act="close">Cerrar</button></div>`; }
 
 /* ------------------------------------------------------------ hoja de una tarea (grupo) */
 function openGroup(day, key) {
   const g = E.groupTasks(plan.days.get(Number(day)) || []).find(x => x.key === key);
   if (!g) return;
-  ui.sheet = { kind: 'group', day: Number(day), sid: g.sid, type: g.kind, tech: g.tech, tids: g.tasks.map(k => k.tid).filter(Boolean), mock: g.kind === 'simulacro', grade: '' };
+  ui.sheet = { kind: 'group', day: Number(day), sid: g.sid, type: g.kind, tech: g.tech, tids: [...new Set(g.tasks.map(k => k.tid).filter(Boolean))], units: g.tasks.filter(k => k.tid).map(k => ({ tid: k.tid, sub: k.sub || null })), mock: g.kind === 'simulacro', grade: '' };
   renderSheet();
 }
 function groupSheet() {
@@ -173,7 +257,9 @@ function groupSheet() {
     const k = x.type, info = E.FIXED_INFO[k];
     return `<h2>${info.emoji} ${info.name}</h2><p class="sub">${esc(s.name)} · ${when} · fase fija</p>
       ${state.timer ? '' : `<div class="row-btns"><button class="btn tint small" data-act="g-timer">⏱ Cronometrar</button></div>`}
-      <div class="list in">${ts.map(t => `<div class="row"><span class="tl"><b>${esc(t.name)}</b>${t.done[k] ? `<small>Hecho ${rel(t.done[k])}</small>` : ''}</span>${t.done[k] ? `<button class="btn small ghost" data-act="fix-undo" data-id="${t.id}" data-k="${k}">Deshacer</button>` : `<button class="btn small" data-act="fix-done" data-id="${t.id}" data-k="${k}">Hecho</button>`}</div>`).join('')}</div>
+      <div class="list in">${x.units.map(u => { const t = S.topicOf(state, u.tid); if (!t) return ''; const sb = u.sub && t.subs.find(v => v.id === u.sub), dn = sb ? sb.done[k] : t.done[k];
+        return `<div class="row"><span class="tl"><b>${esc(sb ? sb.name : t.name)}</b><small>${sb ? esc(t.name) + (dn ? ' · ' : '') : ''}${dn ? `Hecho ${rel(dn)}` : ''}</small></span>${dn ? `<button class="btn small ghost" data-act="fix-undo" data-id="${t.id}" data-sub="${u.sub || ''}" data-k="${k}">Deshacer</button>` : `<button class="btn small" data-act="fix-done" data-id="${t.id}" data-sub="${u.sub || ''}" data-k="${k}">Hecho</button>`}</div>`; }).join('')}</div>
+      ${k === 'esquema' || k === 'lectura' ? `<p class="lbl">Prompts para Claude</p>${promptChips(k === 'lectura' ? ['esquema', 'mapa'] : ['esquema', 'mapa', 'flashcards'])}` : ''}
       <div class="actions"><button class="btn sec wide" data-act="close">Cerrar</button></div>`;
   }
   const tech = x.tech, info = E.TECHS[tech];
@@ -241,7 +327,7 @@ function viewCal() {
 const PHASE = { fija: 'Fase fija', variable: 'Fase variable', repaso: 'Días de repaso', hecho: 'Examen hecho', vacia: 'Sin temas' };
 function progressOf(s) {
   const ts = S.topicsOf(state, s.id);
-  return E.stepsOf(s).map(k => ({ k, n: ts.filter(t => t.done[k]).length, of: ts.length }));
+  return E.stepsOf(s).map(k => { const tk = ts.filter(t => E.topicSteps(s, t).includes(k)); return { k, n: tk.filter(t => t.done[k]).length, of: tk.length }; }).filter(p => p.of || p.k === 'lectura');
 }
 function viewSubjects() {
   let html = `<header class="hero"><h1 class="lt">Asignaturas</h1></header>`;
@@ -273,19 +359,24 @@ function viewSubject() {
   if (!inf.over && ts.length) html += `<section class="card"><p class="ct">Tu plan</p><ul class="tline">${lines.join('')}</ul>${plan.warnings.some(w => w.type === 'fija-tarde' && w.sid === s.id) ? '<p class="note warn">⚠️ La fase fija acaba dentro de los días de repaso o después. Dale menos días a los bloques o empieza antes.</p>' : ''}</section>`;
   if (!ts.length) html += `<section class="card empty"><span class="big">📝</span><b>Añade los temas</b><p>Pega el índice (un tema por línea) y la app hace el resto.</p><button class="btn" data-act="topics-add">Añadir temas</button></section>`;
   // fase fija
-  const perDay = k => (ts.length ? Math.ceil(ts.length / s.fixed[k]) : 0);
+  const perDay = k => { const n = ts.filter(t => E.topicSteps(s, t).includes(k)).length; return n ? Math.ceil(n / s.fixed[k]) : 0; };
+  const exN = ts.filter(t => E.hasEx(s, t)).length;
   html += `<h2 class="sh">Fase fija</h2><section class="card form">
     <label class="arow"><span><b>Empiezo el</b></span><input type="date" class="inp date" data-sf="fixed.start" data-sid="${s.id}" value="${s.fixed.start}"></label>
     ${stepper('fixed.lectura', s.fixed.lectura, '📖 Leer todos los temas', { sid: s.id, fmt: days, sub: ts.length ? `≈ ${perDay('lectura')} temas al día` : '' })}
     ${stepper('fixed.esquema', s.fixed.esquema, '🗂️ Hacer los esquemas', { sid: s.id, fmt: days, sub: ts.length ? `≈ ${perDay('esquema')} al día` : '' })}
     ${sw('exercises', s.exercises, 'Tiene ejercicios', s.id, 'Van después de los esquemas y luego se repasan en la fase variable')}
-    ${s.exercises ? stepper('fixed.ejercicios', s.fixed.ejercicios, '🧮 Hacer los ejercicios', { sid: s.id, fmt: days, sub: ts.length ? `≈ ${perDay('ejercicios')} temas al día` : '' }) : ''}
+    ${s.exercises && ts.length ? `<p class="lbl in">Temas con ejercicios <small>${exN} de ${ts.length} · toca para cambiar</small></p><div class="chips">${ts.map(t => `<button class="chip${E.hasEx(s, t) ? ' on' : ''}" data-act="t-ex" data-id="${t.id}" title="${esc(t.name)}">${E.hasEx(s, t) ? '🧮 ' : ''}${esc(shortName(t.name))}</button>`).join('')}</div>` : ''}
+    ${s.exercises && exN ? stepper('fixed.ejercicios', s.fixed.ejercicios, '🧮 Hacer los ejercicios', { sid: s.id, fmt: days, sub: `≈ ${perDay('ejercicios')} temas al día` }) : ''}
     <p class="hint">Cuentan solo los días en que estudias: si marcas un día libre, el bloque se alarga uno.</p></section>`;
   // examen
   html += `<h2 class="sh">Examen</h2><section class="card form">
     <label class="arow"><span><b>Fecha</b></span><input type="date" class="inp date" data-sf="exam" data-sid="${s.id}" value="${s.exam || ''}"></label>
+    ${stepper('target', s.target, '⭐ Nota objetivo', { sid: s.id, fmt: v => (v >= 10 ? '10' : String(v)), sub: s.target >= 10 ? 'Repasos más seguidos y los temas flojos dos veces al día en el repaso final' : s.target >= 9 ? 'Repasos algo más seguidos' : s.target >= 8 ? 'Repasos normales' : 'Repasos más espaciados: menos carga' })}
+    <p class="lbl in">Tipo de examen <small>puedes marcar varios</small></p><div class="chips">${Object.entries(E.FORMATS).map(([k, f]) => `<button class="chip${s.format[k] ? ' on' : ''}" data-act="s-fmt" data-sid="${s.id}" data-k="${k}">${f.emoji} ${f.name}</button>`).join('')}</div>
     ${stepper('reviewDays', s.reviewDays, '🎯 Días de repaso antes', { sid: s.id, fmt: v => (v ? days(v) : 'Ninguno'), sub: 'Solo esta asignatura esos días' })}
     ${sw('past', s.past, 'Tengo exámenes de otros años', s.id, 'Te pondré un simulacro el primer día de repaso')}</section>`;
+  html += recCard(s);
   // técnicas
   html += `<h2 class="sh">Fase variable</h2><section class="card form"><p class="ct">Técnicas para repasar</p><p class="hint first">La app las va rotando tema a tema (y siempre puedes cambiarla al hacer la tarea).${s.exercises ? ' Como tiene ejercicios, alterna cada sesión de teoría con 🔁 repasar ejercicios o 🧮 ejercicios nuevos.' : ''}</p>
     <div class="chips">${E.THEORY.map(k => `<button class="chip${s.techs.includes(k) ? ' on' : ''}" data-act="s-tech" data-sid="${s.id}" data-k="${k}">${E.TECHS[k].emoji} ${E.TECHS[k].name}</button>`).join('')}</div></section>`;
@@ -305,11 +396,26 @@ function viewSubject() {
     <button class="btn ghost danger wide addbtn" data-act="subj-del">Eliminar asignatura</button>`;
   return html;
 }
+function recCard(s) {
+  const r = E.recommend(state, s, today); if (!r) return '';
+  const steps = Object.entries(r.fixed).map(([k, n]) => `${E.FIXED_INFO[k].emoji} ${n} día${n === 1 ? '' : 's'}`).join(' · ');
+  const same = s.fixed.start === r.start && Object.entries(r.fixed).every(([k, n]) => s.fixed[k] === n) && s.reviewDays === r.reviewDays;
+  const msg = !r.late ? `Para un <b>${s.target}</b>, con tus horas${r.perDay < 400 ? ` (≈ ${fmtMin(r.perDay)} al día para esta asignatura, compartiendo con las demás)` : ''}, empieza como tarde el <b>${dlong(r.latest)}</b>.`
+    : r.fit >= r.reviews ? `Vas justa: tendrías que haber empezado el <b>${dshort(r.latest)}</b>. Si empiezas hoy caben los ${r.reviews} repasos de cada tema, pero sin margen para días malos.`
+    : r.fit > 0 ? `Vas tarde para un <b>${s.target}</b>: empezando hoy caben unos <b>${r.fit} repasos</b> por tema de los ${r.reviews} ideales. Sube horas, quita días libres o acorta los bloques.`
+    : `Con tus horas no da tiempo ni a la fase fija completa antes del examen. Sube horas, junta pasos (p. ej. lectura + esquema) o prioriza temas.`;
+  return `<section class="card rec"><p class="ct">✨ Cuándo empezar</p><p>${msg}</p>
+    <ul class="tline"><li><span>Empezar</span><b>${dshort(r.start)}</b></li><li><span>Fase fija</span><b>${steps}</b></li><li><span>🔁 Repasos espaciados por tema</span><b>${r.late && r.fit < r.reviews ? `${r.fit} de ${r.reviews}` : r.reviews}</b></li><li><span>🎯 Días de repaso final</span><b>${r.reviewDays}</b></li></ul>
+    ${same ? '<p class="ok">✓ Es tu plan actual</p>' : `<button class="btn wide" data-act="rec-apply" data-sid="${s.id}">Aplicar a mi plan</button>`}
+    <p class="hint">Cálculo aproximado con tus horas, tu ritmo y cuánto te lleva cada paso (+15 % de margen). Es una heurística, no una garantía.</p></section>`;
+}
+const promptChips = keys => `<div class="chips">${keys.map(k => `<button class="chip" data-act="pr" data-k="${k}">${E.PROMPTS[k].emoji} ${E.PROMPTS[k].name}</button>`).join('')}</div>`;
 function topicRow(s, t) {
-  const steps = E.stepsOf(s).map(k => `<span class="st${t.done[k] ? ' on' : ''}" title="${E.FIXED_INFO[k].name}">${E.FIXED_INFO[k].emoji}</span>`).join('');
+  const steps = E.topicSteps(s, t).map(k => `<span class="st${t.done[k] ? ' on' : ''}" title="${E.FIXED_INFO[k].name}">${E.FIXED_INFO[k].emoji}</span>`).join('');
+  const extra = [t.subs.length ? `${t.subs.length} subapartados` : '', t.w !== 1 ? `tamaño ×${String(t.w).replace('.', ',')}` : ''].filter(Boolean).join(' · ');
   const last = E.sortLog(t.log).pop();
   const next = nextTaskOf(t.id);
-  return `<button class="row" data-act="topic" data-id="${t.id}"><span class="tl"><b>${esc(t.name)}</b><small>${next ? `${next.kind === 'sesion' ? E.TECHS[next.tech].name : E.FIXED_INFO[next.kind].name} ${rel(E.fromDay(next.day))}` : 'Nada previsto'}${last ? ` · último: ${E.RESULTS[last.res].emoji}` : ''}</small></span><span class="steps">${steps}</span>${chev}</button>`;
+  return `<button class="row" data-act="topic" data-id="${t.id}"><span class="tl"><b>${esc(t.name)}</b><small>${next ? `${next.kind === 'sesion' ? E.TECHS[next.tech].name : E.FIXED_INFO[next.kind].name} ${rel(E.fromDay(next.day))}` : 'Nada previsto'}${last ? ` · último: ${E.RESULTS[last.res].emoji}` : ''}${extra ? ` · ${extra}` : ''}</small></span><span class="steps">${steps}</span>${chev}</button>`;
 }
 function nextTaskOf(tid, kind = null) {
   for (let d = plan.T; d <= plan.horizon; d++) { const k = (plan.days.get(d) || []).find(x => x.tid === tid && (!kind || x.kind === kind)); if (k) return k; }
@@ -322,7 +428,13 @@ function topicSheet() {
   const s = subj(t.sid), next = nextTaskOf(t.id), log = E.sortLog(t.log).map((e, i) => ({ ...e })).reverse();
   const opts = [...s.techs, ...(s.exercises ? E.PRACTICE : [])];
   return `<label class="field"><span>${esc(s.name)}</span><input class="inp big" data-sheet="tname" value="${esc(t.name)}"></label>
-    <p class="lbl">Fase fija</p><div class="list in">${E.stepsOf(s).map(k => `<div class="row"><span class="tl"><b>${E.FIXED_INFO[k].emoji} ${E.FIXED_INFO[k].name}</b><small>${t.done[k] ? `Hecho el ${dshort(t.done[k])}` : 'Pendiente'}</small></span>${t.done[k] ? `<button class="btn small ghost" data-act="fix-undo" data-id="${t.id}" data-k="${k}">Deshacer</button>` : `<button class="btn small" data-act="fix-done" data-id="${t.id}" data-k="${k}">Hecho</button>`}</div>`).join('')}</div>
+    <p class="lbl">Fase fija</p><div class="list in">${E.topicSteps(s, t).map(k => { const n = t.subs.filter(x => x.done[k]).length; return `<div class="row"><span class="tl"><b>${E.FIXED_INFO[k].emoji} ${E.FIXED_INFO[k].name}</b><small>${t.done[k] ? `Hecho el ${dshort(t.done[k])}` : t.subs.length ? `${n} de ${t.subs.length} subapartados` : 'Pendiente'}</small></span>${t.done[k] ? `<button class="btn small ghost" data-act="fix-undo" data-id="${t.id}" data-k="${k}">Deshacer</button>` : `<button class="btn small" data-act="fix-done" data-id="${t.id}" data-k="${k}">${t.subs.length ? 'Todo hecho' : 'Hecho'}</button>`}</div>`; }).join('')}</div>
+    <div class="card form in">${s.exercises ? `<label class="arow"><span><b>Tiene ejercicios</b><small>Si no, se salta el paso de ejercicios y sus repasos son solo de teoría</small></span><input type="checkbox" class="switch" data-tex="${t.id}"${E.hasEx(s, t) ? ' checked' : ''}></label>` : ''}
+      <div class="arow"><span><b>Tamaño</b><small>${t.w > 1 ? 'Más largo que un tema normal: más tiempo en cada paso' : t.w < 1 ? 'Más corto que un tema normal' : 'Un tema normal'}</small></span><div class="stepper"><button data-act="t-w" data-id="${t.id}" data-v="-0.5" aria-label="Menos">−</button><b>×${String(t.w).replace('.', ',')}</b><button data-act="t-w" data-id="${t.id}" data-v="0.5" aria-label="Más">+</button></div></div></div>
+    <p class="lbl">Subapartados <small>para partir un tema largo en trozos de un día</small></p>
+    ${t.subs.length ? `<div class="list in">${t.subs.map(x => `<div class="row"><span class="tl"><b>${esc(x.name)}</b></span><span class="steps">${E.topicSteps(s, t).map(k => `<button class="st${x.done[k] ? ' on' : ''}" data-act="sub-fix" data-id="${t.id}" data-sub="${x.id}" data-k="${k}" aria-label="${E.FIXED_INFO[k].name}">${E.FIXED_INFO[k].emoji}</button>`).join('')}</span><button class="icon-btn sm" data-act="sub-del" data-id="${t.id}" data-sub="${x.id}" aria-label="Quitar">×</button></div>`).join('')}</div><p class="hint first">Toca 📖 🗂️ 🧮 para marcar cada paso de un subapartado.</p>` : ''}
+    <div class="addrow"><input class="inp" data-sheet="subname" placeholder="${t.subs.length ? 'Otro subapartado' : 'p. ej. 3.1 Vectores binarios'}"><button class="btn small" data-act="sub-add" data-id="${t.id}">Añadir</button></div>
+    <p class="lbl">Prompts para Claude <small>pega tus apuntes donde te indica</small></p>${promptChips(Object.keys(E.PROMPTS).filter(k => E.hasEx(s, t) || !['nuevos', 'rehacer'].includes(k)))}
     <p class="lbl">Próxima tarea</p><p class="nexttxt">${next ? `${next.kind === 'sesion' ? `${E.TECHS[next.tech].emoji} ${E.TECHS[next.tech].name}` : `${E.FIXED_INFO[next.kind].emoji} ${E.FIXED_INFO[next.kind].name}`} · <b>${rel(E.fromDay(next.day))}</b>` : 'Nada previsto'}</p>
     <p class="lbl">Técnica para el próximo repaso</p><div class="chips"><button class="chip${!t.next ? ' on' : ''}" data-act="t-next" data-id="${t.id}" data-k="">✨ Que elija la app</button>${opts.map(k => `<button class="chip${t.next === k ? ' on' : ''}" data-act="t-next" data-id="${t.id}" data-k="${k}">${E.TECHS[k].emoji} ${E.TECHS[k].name}</button>`).join('')}</div>
     <p class="lbl">Historial</p>${log.length ? `<div class="list in">${log.map(e => `<div class="row"><span class="tl"><b>${E.TECHS[e.tech]?.emoji || '🔁'} ${E.TECHS[e.tech]?.name || 'Repaso'}</b><small>${dshort(e.date)} · ${E.RESULTS[e.res].name}</small></span><span class="res">${E.RESULTS[e.res].emoji}</span><button class="icon-btn sm" data-act="log-del" data-id="${t.id}" data-date="${e.date}" data-tech="${e.tech || ''}" data-r="${e.res}" aria-label="Borrar">×</button></div>`).join('')}</div>` : '<p class="hint first">Aún no has repasado este tema.</p>'}
@@ -344,14 +456,16 @@ function editSubjectSheet() {
 }
 function addTopicsSheet() {
   return `<h2>Añadir temas</h2><p class="sub">${esc(subj(ui.sheet.id).name)}</p>
-    <label class="field"><span>Un tema por línea (puedes pegar el índice)</span><textarea class="inp" rows="7" data-sheet="list" placeholder="Tema 1. Cultivo in vitro&#10;Tema 2. Transformación con Agrobacterium&#10;…"></textarea></label>
+    <button class="btn tint wide" data-act="idx-prompt">📋 Copiar prompt para sacar el índice con Claude</button>
+    <p class="hint first">Pégalo en Claude con la guía docente o las diapositivas y copia aquí lo que te devuelva.</p>
+    <label class="field"><span>Un tema por línea · los subapartados debajo, empezando por «-» o con sangría</span><textarea class="inp" rows="8" data-sheet="list" placeholder="Tema 1. Cultivo in vitro&#10;  - Medios de cultivo&#10;  - Reguladores del crecimiento&#10;Tema 2. Transformación con Agrobacterium&#10;…"></textarea></label>
     <p class="lbl">O créalos numerados</p><div class="arow"><span><b>Tema 1 … Tema</b></span><input class="inp num" inputmode="numeric" data-sheet="n" placeholder="10"></div>
     <div class="actions"><button class="btn sec" data-act="close">Cancelar</button><button class="btn" data-act="topics-save">Añadir</button></div>`;
 }
 function renderSheet() {
   const k = ui.sheet?.kind;
   const html = k === 'group' ? groupSheet() : k === 'topic' ? topicSheet() : k === 'subj-new' ? newSubjectSheet() : k === 'subj-edit' ? editSubjectSheet() : k === 'topics-add' ? addTopicsSheet()
-    : k === 'log' ? logSheet() : k === 'timer' ? timerSheet() : k === 'feel' ? feelSheet() : '';
+    : k === 'log' ? logSheet() : k === 'timer' ? timerSheet() : k === 'feel' ? feelSheet() : k === 'reveal' ? revealSheet() : k === 'cardinfo' ? cardSheet() : '';
   openSheet(html);
 }
 let sheetKind = null, sheetTimer = null;
@@ -369,11 +483,28 @@ function openSheet(html) {
   sheetKind = ui.sheet?.kind ?? null;
 }
 function closeSheet() {
+  const was = ui.sheet?.kind;
   ui.sheet = null; sheetKind = null;
+  if (ui.reveal?.length && was !== 'reveal') setTimeout(() => { if (!ui.sheet) showReveal(); }, 420);
   const wrap = $('#sheet');
   if (wrap.hidden || wrap.classList.contains('closing')) return;
   wrap.classList.add('closing');
   sheetTimer = setTimeout(() => { wrap.hidden = true; wrap.classList.remove('closing'); $('#sheetBody').innerHTML = ''; resetDrag(); }, 280);
+}
+/* En Hoy, deslizar a los lados cambia de día (de 2 semanas atrás a 4 adelante). */
+function daySwipe() {
+  let x0 = 0, y0 = 0, on = false;
+  main.addEventListener('touchstart', e => { on = ui.view === 'hoy' && e.touches.length === 1 && !e.target.closest('.chips, input, textarea') && state.subjects.length; if (on) { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; } }, { passive: true });
+  main.addEventListener('touchend', e => {
+    if (!on) return; on = false;
+    const t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+    const T = plan.T, cur = ui.hday ?? T, nd = Math.max(T - 14, Math.min(T + 28, cur + (dx < 0 ? 1 : -1)));
+    if (nd === cur) return;
+    ui.hday = nd === T ? null : nd;
+    main.classList.remove('sl', 'sr'); void main.offsetWidth; main.classList.add(dx < 0 ? 'sl' : 'sr');
+    render(); scrollTo(0, 0);
+  }, { passive: true });
 }
 /* Deslizar hacia abajo para cerrar, como en iOS. */
 const drag = { on: false, y0: 0, x0: 0, dy: 0, lock: null, top: false, hist: [] };
@@ -582,6 +713,7 @@ function viewSettings() {
     <h2 class="sh">Cómo decide el plan</h2><section class="card prose">
       <p><b>Fase fija.</b> Lectura de todos los temas en los días que digas, luego los esquemas y, si hay, los ejercicios. Un tema no pasa al siguiente paso hasta haber hecho el anterior. Si te retrasas, lo pendiente se recoloca en los días que quedan del bloque.</p>
       <p><b>Fase variable.</b> Desde el día siguiente a terminar la fase fija de un tema, ese tema vuelve con sesiones de recuperación activa. La técnica rota (nunca la misma dos veces seguidas) y, si puede, agrupa temas con la misma técnica. Con «me lo sé» el siguiente repaso se aleja (1, 2, 4, 7, 12, 20 días…); con «a medias» se acerca; con «no me lo sé», vuelve mañana.</p>
+      <p><b>Nota objetivo y tipo de examen.</b> Con un 10 los intervalos se acortan (×0,7) y los temas flojos salen dos veces al día en el repaso final; con un 7, se alargan (×1,15). El tipo de examen inclina la elección de técnica (test → cuestionarios, desarrollo → preguntas de examen…).</p>
       <p><b>Días de repaso.</b> Antes de cada examen, solo esa asignatura: cada día pasan todos los temas, primero los flojos, hasta llenar tus horas. Si tienes exámenes de otros años, el primer día hay simulacro.</p>
       <p class="mut">Lo que tiene buena evidencia es practicar recordando en vez de releer y repartir los repasos en el tiempo (Roediger y Karpicke 2006; Cepeda et al. 2006; Dunlosky et al. 2013). Los intervalos concretos y la rotación de técnicas son una heurística mía, no algo validado. Y el plan depende de tu sinceridad al responder.</p></section>
     <h2 class="sh">Copia de seguridad</h2><section class="card list">
@@ -605,7 +737,7 @@ function download(name, text) {
 }
 function onClick(e) {
   const tab = e.target.closest('.tabs button');
-  if (tab) { closeSheet(); return go(tab.dataset.tab); }
+  if (tab) { closeSheet(); if (tab.dataset.tab === 'hoy' && ui.view === 'hoy') ui.hday = null; return go(tab.dataset.tab); }
   const el = e.target.closest('[data-act]'); if (!el) return;
   const a = el.dataset.act, id = el.dataset.id;
   switch (a) {
@@ -640,14 +772,35 @@ function onClick(e) {
     }
     case 'topics-add': ui.sheet = { kind: 'topics-add', id: ui.sid }; return renderSheet();
     case 'topics-save': {
-      let names = S.parseTopicList(sheetVal('list').value);
+      let names = S.parseIndex(sheetVal('list').value);
       const n = Math.min(60, Math.round(Number(sheetVal('n').value) || 0));
       if (!names.length && n > 0) { const have = S.topicsOf(state, ui.sheet.id).length; names = Array.from({ length: n }, (_, i) => `Tema ${have + i + 1}`); }
       if (!names.length) return toast('Escribe al menos un tema');
-      S.addTopics(state, ui.sheet.id, names); closeSheet(); return commit(`${names.length} tema${names.length === 1 ? '' : 's'} añadido${names.length === 1 ? '' : 's'}`);
+      S.addTopics(state, ui.sheet.id, names); closeSheet();
+      const ns = names.reduce((a, x) => a + (x.subs?.length || 0), 0);
+      return commit(`${names.length} tema${names.length === 1 ? '' : 's'} añadido${names.length === 1 ? '' : 's'}${ns ? ` con ${ns} subapartados` : ''}`);
     }
-    case 'fix-done': S.setFixed(state, id, el.dataset.k, today); return commit(`${E.FIXED_INFO[el.dataset.k].name} hecha ✓`);
-    case 'fix-undo': S.setFixed(state, id, el.dataset.k, null); return commit('Deshecho');
+    case 'fix-done': S.setFixed(state, id, el.dataset.k, today, el.dataset.sub || null); return commit(`${E.FIXED_INFO[el.dataset.k].name} hecha ✓`);
+    case 'fix-undo': S.setFixed(state, id, el.dataset.k, null, el.dataset.sub || null); return commit('Deshecho');
+    case 'pr': {
+      const x = ui.sheet, k = el.dataset.k;
+      const ts = x.kind === 'topic' ? [S.topicOf(state, x.id)] : x.tids.map(v => S.topicOf(state, v));
+      const sid = ts[0]?.sid || x.sid;
+      copy(E.claudePrompt(subj(sid), ts.filter(Boolean), k)).then(ok => toast(ok ? 'Copiado: pégalo en Claude junto a tus apuntes' : 'No se pudo copiar'));
+      return;
+    }
+    case 'idx-prompt': copy(E.indexPrompt(subj(ui.sheet.id))).then(ok => toast(ok ? 'Copiado: pégalo en Claude con tu temario' : 'No se pudo copiar')); return;
+    case 't-ex': { const t = S.topicOf(state, id); S.setTopic(state, id, { ex: t.ex === false ? null : false }); return commit(); }
+    case 't-w': { const t = S.topicOf(state, id); S.setTopic(state, id, { w: t.w + Number(el.dataset.v) }); return commit(); }
+    case 'sub-add': { const v = sheetVal('subname'); if (!v?.value.trim()) return toast('Escribe el nombre'); S.addSub(state, id, v.value); return commit('Subapartado añadido'); }
+    case 'sub-del': if (!confirm('¿Quitar este subapartado?')) return; S.deleteSub(state, id, el.dataset.sub); return commit();
+    case 'sub-fix': { const t = S.topicOf(state, id), x = t.subs.find(v => v.id === el.dataset.sub), k = el.dataset.k; S.setFixed(state, id, k, x.done[k] ? null : today, x.id); return commit(); }
+    case 's-fmt': { const s = subj(el.dataset.sid), k = el.dataset.k; S.updateSubject(state, s.id, { format: { ...s.format, [k]: !s.format[k] } }, today); return commit(); }
+    case 'rec-apply': {
+      const s = subj(el.dataset.sid), r = E.recommend(state, s, today); if (!r) return;
+      S.updateSubject(state, s.id, { fixed: { start: r.start, ...r.fixed }, reviewDays: r.reviewDays }, today);
+      return commit('Plan aplicado: puedes retocarlo abajo');
+    }
     case 'g-tech': {
       ui.sheet.tech = el.dataset.k;
       for (const tid of ui.sheet.tids) { const t = S.topicOf(state, tid); if (t && !t.log.some(l => l.date === today)) S.setNext(state, tid, el.dataset.k); }
@@ -728,6 +881,9 @@ function onClick(e) {
     case 'heat-day': ui.calDay = el.dataset.d; render(); document.querySelector('.cal + .sh')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return;
     case 'heat-y': ui.heatYear = Number(el.dataset.y); return render();
     case 'time-del': if (!confirm('¿Borrar este tiempo?')) return; S.deleteTime(state, id); return commit('Borrado');
+    case 'h-day': { const d = Number(el.dataset.d); ui.hday = d === plan.T ? null : d; render(); return; }
+    case 'album': closeSheet(); return go('cromos');
+    case 'card': ui.sheet = { kind: 'cardinfo', id: el.dataset.k }; return renderSheet();
     case 'export': return download(`academia-${today}.json`, S.exportText(state));
     case 'export-old': return download(`academia-version-anterior.json`, S.oldCopy());
     case 'wipe': if (!confirm('¿Borrar todas tus asignaturas, temas y repasos? No se puede deshacer (exporta antes una copia si quieres).')) return; state = S.emptyState(); ui.stack = []; ui.view = 'hoy'; return commit('Todo borrado');
@@ -750,6 +906,7 @@ async function onChange(e) {
     return commit(g === 'exam' ? 'Fecha del examen guardada' : null);
   }
   if (el.dataset.sheet === 'note' && ui.sheet) { ui.sheet.note = el.value; return; }
+  if (el.dataset.tex) { S.setTopic(state, el.dataset.tex, { ex: el.checked ? null : false }); return commit(); }
   if (el.dataset.sheet === 'tname') { S.renameTopic(state, ui.sheet.id, el.value); render(); return S.save(state); }
   if (el.dataset.file === 'import' && el.files?.[0]) {
     try { const next = S.importText(await el.files[0].text()); if (!confirm('¿Sustituir tus datos actuales por los de la copia?')) return; state = next; commit('Copia importada'); }
