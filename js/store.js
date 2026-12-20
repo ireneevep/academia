@@ -16,7 +16,7 @@ export function todayISO(now = new Date()) {
 export const uid = (p = '') => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const clampN = (v, lo, hi, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
 
-export const DEFAULT_SETTINGS = { maxSubjects: 3, factor: 1, pomo: { work: 25, brk: 5 } };
+export const DEFAULT_SETTINGS = { maxSubjects: 3, factor: 1, block: E.DEFAULT_BLOCK, pomo: { work: 25, brk: 5 } };
 
 export function emptyState() {
   return {
@@ -43,6 +43,12 @@ export function normSubject(x, today = todayISO()) {
     format: Object.fromEntries(Object.keys(E.FORMATS).filter(k => x.format?.[k]).map(k => [k, true]))
   };
 }
+/** Bloques sueltos hechos de cada paso: { lectura: [{ date, f }] } (f = fracción del paso). */
+function normProg(p) {
+  const out = {};
+  for (const k of E.FIXED) { const l = (p?.[k] || []).filter(e => e && iso(e.date) && Number(e.f) > 0).map(e => ({ date: e.date, f: Math.min(1, Number(e.f)) })); if (l.length) out[k] = l; }
+  return out;
+}
 export function normTopic(t, i = 0) {
   const done = {}; for (const k of E.FIXED) if (iso(t.done?.[k])) done[k] = t.done[k];
   return {
@@ -50,10 +56,11 @@ export function normTopic(t, i = 0) {
     log: Array.isArray(t.log) ? t.log.filter(e => e && iso(e.date) && [1, 2, 3].includes(Number(e.res))).map(e => ({ date: e.date, tech: E.TECHS[e.tech] ? e.tech : null, res: Number(e.res) })) : [],
     next: E.TECHS[t.next] ? t.next : null,
     ex: t.ex === false ? false : null,          // false = este tema no tiene ejercicios
+    prog: normProg(t.prog),                     // bloques sueltos hechos de cada paso
     w: Math.min(4, Math.max(0.5, Math.round((Number(t.w) || 1) * 2) / 2)), // tamaño relativo (1 = normal)
     subs: Array.isArray(t.subs) ? t.subs.filter(x => x && x.name).slice(0, 30).map(x => {
       const d = {}; for (const k of E.FIXED) if (iso(x.done?.[k])) d[k] = x.done[k];
-      return { id: x.id || uid('a'), name: String(x.name).slice(0, 120), done: d };
+      return { id: x.id || uid('a'), name: String(x.name).slice(0, 120), done: d, prog: normProg(x.prog) };
     }) : []
   };
 }
@@ -99,6 +106,7 @@ export function migrate(data, today = todayISO()) {
     s.settings = {
       maxSubjects: clampN(st.maxSubjects, 0, 8, DEFAULT_SETTINGS.maxSubjects),
       factor: Math.min(1, Math.max(0.5, Number(st.factor) || 1)),
+      block: st.block == null ? E.DEFAULT_BLOCK : clampN(st.block, 0, 240, E.DEFAULT_BLOCK),
       pomo: { work: clampN(st.pomo?.work, 5, 90, 25), brk: clampN(st.pomo?.brk, 1, 30, 5) }
     };
     s.time = (data.time || []).filter(x => x && iso(x.date) && Number(x.min) > 0).map(x => ({ id: x.id || uid('m'), date: x.date, min: clampN(x.min, 1, 960, 1), sid: x.sid || null, what: String(x.what || '').slice(0, 80) }));
@@ -190,10 +198,26 @@ export function moveTopic(s, id, dir) {
 /** Marca o desmarca un paso de la fase fija. */
 export function setFixed(s, tid, k, date, subId = null) {
   const t = topicOf(s, tid); if (!t) return;
-  if (!t.subs.length) { if (date) t.done[k] = date; else delete t.done[k]; return; }
-  for (const x of t.subs) if (!subId || x.id === subId) { if (date) x.done[k] = date; else delete x.done[k]; }
+  if (!t.subs.length) { if (date) t.done[k] = date; else { delete t.done[k]; delete t.prog[k]; } return; }
+  for (const x of t.subs) if (!subId || x.id === subId) { if (date) x.done[k] = date; else { delete x.done[k]; delete x.prog[k]; } }
   // el tema cuenta como hecho cuando lo están todos sus subapartados
   if (t.subs.every(x => x.done[k])) t.done[k] = t.subs.map(x => x.done[k]).sort().pop(); else delete t.done[k];
+}
+/** Marca hecho un bloque de una tarea partida (f = 1/nº de bloques). Al completar el paso, queda hecho. */
+export function addPart(s, tid, k, date, subId, f) {
+  const t = topicOf(s, tid); if (!t) return;
+  const u = subId ? t.subs.find(x => x.id === subId) : t; if (!u || u.done[k]) return;
+  (u.prog[k] = u.prog[k] || []).push({ date, f: Math.min(1, Math.max(0.01, f)) });
+  if (u.prog[k].reduce((a, e) => a + e.f, 0) >= 0.99) setFixed(s, tid, k, date, subId);
+}
+/** Deshace el último bloque hecho ese día (y el «hecho» del paso si lo había completado). */
+export function undoPart(s, tid, k, date, subId) {
+  const t = topicOf(s, tid); if (!t) return;
+  const u = subId ? t.subs.find(x => x.id === subId) : t; if (!u) return;
+  const l = u.prog[k] || [], i = l.map(e => e.date).lastIndexOf(date);
+  if (u.done[k]) { if (subId) { delete u.done[k]; delete t.done[k]; } else delete t.done[k]; }
+  if (i >= 0) l.splice(i, 1);
+  if (!l.length) delete u.prog[k];
 }
 export function addSub(s, tid, name) { const t = topicOf(s, tid); if (!t || !name.trim()) return; t.subs.push({ id: uid('a'), name: name.trim().slice(0, 120), done: {} }); for (const k of E.FIXED) if (t.done[k] && !t.subs.every(x => x.done[k])) delete t.done[k]; }
 export function deleteSub(s, tid, id) { const t = topicOf(s, tid); if (!t) return; const was = { ...t.done }; t.subs = t.subs.filter(x => x.id !== id); if (!t.subs.length) Object.assign(t.done, was); else for (const k of E.FIXED) if (t.subs.every(x => x.done[k])) t.done[k] = t.subs.map(x => x.done[k]).sort().pop(); }

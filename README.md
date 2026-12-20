@@ -53,6 +53,10 @@ Cada sesión tiene un botón **«Copiar prompt para Claude»** que pide pregunta
 - Los días lejanos del calendario suponen que cada repaso te sale bien. Si no, el tema vuelve antes.
 - El plan solo es tan bueno como tus respuestas: «me lo sé» debería significar que lo has dicho o escrito sin mirar.
 
+## Novedades de la 5.2.1
+
+- **Bloques automáticos**: las tareas de la fase fija más largas que el «bloque máximo» (Ajustes → Organización; 60 min por defecto) se parten en bloques iguales. Por ejemplo, una lectura de 1 h 30 pasa a 2 × 45 min. La app los reparte para que los días queden parejos: el segundo bloque puede ir el mismo día o al siguiente, pero nunca antes que el primero. Cada bloque se marca por separado y el paso queda hecho al completar todos. Los repasos y simulacros no se parten.
+
 ## Novedades de la 5.2
 
 - **Temas con y sin ejercicios**: en la asignatura marcas qué temas tienen ejercicios. Los que no los tienen se saltan ese paso y sus repasos son solo de teoría.

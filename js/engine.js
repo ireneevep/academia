@@ -49,7 +49,20 @@ export const topicSteps = (s, t) => (hasEx(s, t) ? FIXED : FIXED.slice(0, 2));
 /** Partes de un tema para la fase fija: sus subapartados o, si no tiene, el tema entero. */
 export function unitsOf(t) {
   const subs = (t.subs || []).filter(x => x && x.id);
-  return subs.length ? subs.map(x => ({ uid: `${t.id}:${x.id}`, sub: x, done: k => t.done?.[k] || x.done?.[k] || null })) : [{ uid: t.id, sub: null, done: k => t.done?.[k] || null }];
+  return subs.length ? subs.map(x => ({ uid: `${t.id}:${x.id}`, sub: x, done: k => t.done?.[k] || x.done?.[k] || null, prog: k => x.prog?.[k] || [] }))
+    : [{ uid: t.id, sub: null, done: k => t.done?.[k] || null, prog: k => t.prog?.[k] || [] }];
+}
+/** Fracción hecha de un paso (por bloques). */
+export const fracOf = (u, k) => (u.done(k) ? 1 : Math.min(1, u.prog(k).reduce((a, e) => a + (Number(e.f) || 0), 0)));
+/** En cuántos bloques se parte una tarea de `full` minutos si el bloque máximo es `block` (0 = sin partir).
+    Se busca que los bloques sean iguales: 90 min con bloque de 60 → 2 × 45. */
+export const partsOf = (full, block) => (block > 0 ? Math.max(1, Math.ceil(full / block - 1e-9)) : 1);
+export const DEFAULT_BLOCK = 60;
+/** Minutos de un paso hechos un día concreto (contando los bloques sueltos). */
+export function minDoneOn(full, u, k, iso) {
+  const pr = u.prog(k), part = pr.filter(e => e.date === iso).reduce((a, e) => a + (Number(e.f) || 0), 0) * full;
+  const rest = u.done(k) === iso ? full * Math.max(0, 1 - pr.reduce((a, e) => a + (Number(e.f) || 0), 0)) : 0;
+  return Math.round(part + rest);
 }
 export const sizeOf = t => Math.min(4, Math.max(0.5, Number(t?.w) || 1));
 const r5 = m => Math.max(5, Math.round(m / 5) * 5);
@@ -120,6 +133,7 @@ export function buildPlan(st, todayIso) {
   const set = st.settings || {};
   const factor = Math.min(1, Math.max(0.5, Number(set.factor) || 1));
   const maxS = Math.max(0, Math.round(Number(set.maxSubjects) || 0));
+  const maxBlock = set.block == null ? DEFAULT_BLOCK : Math.max(0, Math.round(Number(set.block) || 0));
   const topicsOf = sid => (st.topics || []).filter(t => t.sid === sid).sort((a, b) => a.pos - b.pos);
   const E = new Map(subs.map(s => [s.id, s.exam ? toDay(s.exam) : null]));
   const examDays = new Set(subs.map(s => E.get(s.id)).filter(v => v != null && v >= T));
@@ -137,7 +151,7 @@ export function buildPlan(st, todayIso) {
   let doneMin = 0;
   for (const s of subs) for (const t of topicsOf(s.id)) {
     const us = unitsOf(t);
-    for (const k of FIXED) for (const u of us) if (u.sub ? u.sub.done?.[k] === todayIsoStr : t.done?.[k] === todayIsoStr) doneMin += fixedMin(s, t, k, us.length);
+    for (const k of FIXED) for (const u of us) doneMin += minDoneOn(fixedMin(s, t, k, us.length), u, k, todayIsoStr);
     for (const e of t.log || []) if (e.date === todayIsoStr) doneMin += sessMin(s, t, e.tech);
   }
   for (const m of st.mocks || []) if (m.date === todayIsoStr) { const s = subs.find(x => x.id === m.sid); if (s) doneMin += s.mins.simulacro; }
@@ -167,18 +181,24 @@ export function buildPlan(st, todayIso) {
         fut = []; let x = T, g = 0;
         while (fut.length < Math.ceil((pend.length + doneToday) / rate) && g++ < 2000) { if (okFor(x, s.id)) fut.push(x); x++; }
       }
-      const lead = fut[0] === T ? doneToday : 0;
+      // las tareas largas se parten en bloques iguales (lo ya hecho de un tema a medias no se repite)
+      const pieces = [];
+      for (const u of pend) {
+        const full = fixedMin(s, u.t, k, u.parts), n = partsOf(full, maxBlock), dn = Math.min(n - 1, Math.round(fracOf(u, k) * n));
+        const base = r5(full / n); // bloques iguales; el último ajusta para no inflar el total
+        for (let i = dn; i < n; i++) pieces.push({ u, min: i === n - 1 ? Math.max(5, full - base * (n - 1)) : base, part: i + 1, parts: n });
+      }
       // reparto por tiempo, no por número: un tema largo ocupa más hueco del bloque
-      const mins = pend.map(u => fixedMin(s, u.t, k, u.parts)), tot = mins.reduce((a, b) => a + b, 0) || 1;
-      const leadMin = lead ? units.filter(u => u.done(k) === todayIsoStr).reduce((a, u) => a + fixedMin(s, u.t, k, u.parts), 0) : 0;
+      const mins = pieces.map(x => x.min), tot = mins.reduce((a, b) => a + b, 0) || 1;
+      const leadMin = fut[0] === T ? units.reduce((a, u) => a + minDoneOn(fixedMin(s, u.t, k, u.parts), u, k, todayIsoStr), 0) : 0;
       let acc = leadMin;
-      pend.forEach((u, i) => {
-        const mid = acc + mins[i] / 2; acc += mins[i];
+      pieces.forEach((x, i) => {
+        const u = x.u, mid = acc + mins[i] / 2; acc += mins[i];
         let ideal = fut[Math.min(fut.length - 1, Math.floor(mid * fut.length / (tot + leadMin)))];
         const p = prev.get(u.uid);
-        if (p != null && ideal <= p) { ideal = p + 1; let g = 0; while (!okFor(ideal, s.id) && g++ < 400) ideal++; }
-        prev.set(u.uid, ideal);
-        fixedStatic.push({ s, t: u.t, uid: u.uid, sub: u.sub, k, min: mins[i], ideal, deadline: late ? ideal : Math.max(ideal, block.to), release: late ? T : Math.max(T, block.from), late });
+        if (p != null && (p.k === k ? ideal < p.d : ideal <= p.d)) { ideal = p.k === k ? p.d : p.d + 1; let g = 0; while (!okFor(ideal, s.id) && g++ < 400) ideal++; }
+        prev.set(u.uid, { d: ideal, k });
+        fixedStatic.push({ s, t: u.t, uid: u.uid, sub: u.sub, k, min: mins[i], part: x.part, parts: x.parts, ideal, deadline: late ? ideal : Math.max(ideal, block.to), release: late ? T : Math.max(T, block.from), late });
       });
       for (const u of units) if (u.done(k)) prev.delete(u.uid);
     }
@@ -203,7 +223,7 @@ export function buildPlan(st, todayIso) {
     const items = fixedStatic.map(x => ({ ...x, day: null }));
     const byUnit = new Map(), byTopic = new Map();
     for (const it of items) { if (!byUnit.has(it.uid)) byUnit.set(it.uid, []); byUnit.get(it.uid).push(it); byTopic.set(it.t.id, (byTopic.get(it.t.id) || new Set()).add(it.uid)); }
-    for (const l of byUnit.values()) l.forEach((it, i) => { it.prev = l[i - 1] || null; it.lastOfUnit = i === l.length - 1; });
+    for (const l of byUnit.values()) l.forEach((it, i) => { it.prev = l[i - 1] || null; it.next = l[i + 1] || null; it.lastOfUnit = i === l.length - 1; });
     const unitsLeft = new Map([...byTopic].map(([k, v]) => [k, v.size])), entryMax = new Map();
     const act = topicInit.map(x => {
       const pending = byTopic.has(x.t.id);
@@ -212,7 +232,8 @@ export function buildPlan(st, todayIso) {
       return { ...x, hist: x.hist.slice(), due, realDue: due, gap: x.last != null ? iv(x.s, x.level) : 0, base, override: x.t.next || null, lastDay: null };
     });
     const actBy = new Map(act.map(a => [a.t.id, a]));
-    const ready = (it, d) => it.day == null && it.release <= d && (!it.prev || (it.prev.day != null && it.prev.day < d));
+    // un bloque puede ir el mismo día que el anterior del mismo paso; un paso nuevo, al día siguiente
+    const ready = (it, d) => it.day == null && it.release <= d && (!it.prev || (it.prev.day != null && (it.prev.day < d || (it.prev.day === d && it.prev.k === it.k))));
     for (let d = T; d <= horizon; d++) {
       const c = cap(d);
       if (c <= 0) continue;
@@ -221,7 +242,7 @@ export function buildPlan(st, todayIso) {
       const takeFixed = (it, why) => {
         it.day = d; subjects.add(it.s.id);
         if (d > it.deadline && !it.late) slipped.add(it.s.id);
-        push({ day: d, sid: it.s.id, tid: it.t.id, sub: it.sub?.id || null, kind: it.k, tech: null, min: it.min, late: it.late || d > it.deadline || (why === 'due' && d > it.ideal && d === T), window: false });
+        push({ day: d, sid: it.s.id, tid: it.t.id, sub: it.sub?.id || null, part: it.part, parts: it.parts, kind: it.k, tech: null, min: it.min, late: it.late || d > it.deadline || (why === 'due' && d > it.ideal && d === T), window: false });
         if (it.lastOfUnit) {
           const n = unitsLeft.get(it.t.id) - 1; unitsLeft.set(it.t.id, n); entryMax.set(it.t.id, Math.max(entryMax.get(it.t.id) ?? d, d));
           const a = actBy.get(it.t.id);
@@ -238,6 +259,11 @@ export function buildPlan(st, todayIso) {
       // cabe si no pasa de tu tiempo real y, al equilibrar, si al menos la mitad entra en el objetivo
       const fits = m => m <= hard() && m <= left + (balance ? m / 2 : 0);
       const canSub = sid => !maxS || subjects.has(sid) || subjects.size < maxS;
+      // tras un bloque, el siguiente del mismo tema y paso si también toca hoy y cabe
+      const takeChain = (it, why, ok) => {
+        left -= takeFixed(it, why);
+        for (let nx = it.next; nx && nx.k === it.k && nx.day == null && nx.ideal <= d && ok(nx.min); nx = nx.next) left -= takeFixed(nx, why);
+      };
       // 1) lo que no puede esperar (fin del bloque)
       for (const it of items) if (ready(it, d) && it.deadline <= d && it.min <= hard()) left -= takeFixed(it, 'forced');
       if (maxS && subjects.size > maxS) forcedOver.push(d);
@@ -260,7 +286,7 @@ export function buildPlan(st, todayIso) {
         ...act.filter(a => valid(a) && a.due <= d).map(a => ({ a, late: d - a.due, E: a.E, pos: a.t.pos, o: 1, fail: a.fail && a.lastDay == null }))
       ].sort((x, y) => (y.fail ? 1 : 0) - (x.fail ? 1 : 0) || y.late - x.late || x.o - y.o || (x.a?.level ?? 0) - (y.a?.level ?? 0) || (x.E ?? 1e9) - (y.E ?? 1e9) || x.pos - y.pos);
       for (const x of due) {
-        if (x.f) { const m = x.f.min; if (m <= hard() && canSub(x.f.s.id)) left -= takeFixed(x.f, 'due'); }
+        if (x.f) { if (x.f.day == null && x.f.min <= hard() && canSub(x.f.s.id)) takeChain(x.f, 'due', m => m <= hard()); }
         else takeSession(x.a);
       }
       // 3) si sobra tiempo respecto al objetivo, adelantar un poco
@@ -271,7 +297,7 @@ export function buildPlan(st, todayIso) {
         ].sort((x, y) => x.at - y.at || x.pos - y.pos);
         for (const x of early) {
           if (left <= 0) break;
-          if (x.f) { const m = x.f.min; if (fits(m) && canSub(x.f.s.id)) left -= takeFixed(x.f, 'early'); }
+          if (x.f) { if (x.f.day == null && fits(x.f.min) && canSub(x.f.s.id)) takeChain(x.f, 'early', fits); }
           else takeSession(x.a);
         }
       }

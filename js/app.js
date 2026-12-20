@@ -4,7 +4,7 @@ import * as E from './engine.js';
 import * as S from './store.js';
 import * as C from './cards.js';
 
-const VERSION = '5.2.0';
+const VERSION = '5.2.1';
 let state, today, plan;
 const ui = { view: 'hoy', sid: null, stack: [], sheet: null, calMonth: null, calDay: null, calMode: 'plan', heatYear: null, animate: false, lastPhase: null, hday: null, reveal: null };
 
@@ -39,7 +39,7 @@ function rel(iso) {
 const subj = id => S.subjectOf(state, id) || { id, name: '—', color: '#999', mins: E.DEFAULT_MINS };
 const tName = id => S.topicOf(state, id)?.name || 'Tema';
 const subName = (tid, sub) => S.topicOf(state, tid)?.subs.find(x => x.id === sub)?.name || '';
-const unitName = (tid, sub) => (sub ? `${shortName(tName(tid))} · ${subName(tid, sub)}` : tName(tid));
+const unitName = (tid, sub, part, parts) => (sub ? `${shortName(tName(tid))} · ${subName(tid, sub)}` : tName(tid)) + (parts > 1 ? ` (${part}/${parts})` : '');
 const dot = c => `<i class="dot" style="--c:${esc(c)}"></i>`;
 const chev = `<svg class="chev" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const taskName = g => (g.kind === 'sesion' ? E.TECHS[g.tech]?.name : g.kind === 'simulacro' ? 'Simulacro de examen' : E.FIXED_INFO[g.kind].name);
@@ -111,10 +111,11 @@ function doneToday(day = today) {
   const out = [];
   for (const t of state.topics) {
     const s = subj(t.sid);
-    for (const k of E.FIXED) {
-      const lab = `${E.FIXED_INFO[k].emoji} ${E.FIXED_INFO[k].name}`;
-      if (t.subs.length) { for (const x of t.subs) if (x.done[k] === day) out.push({ sid: t.sid, tid: t.id, kind: k, min: E.fixedMin(s, t, k, t.subs.length), label: lab, sub: x.name }); }
-      else if (t.done[k] === day) out.push({ sid: t.sid, tid: t.id, kind: k, min: E.fixedMin(s, t, k), label: lab });
+    const us = E.unitsOf(t);
+    for (const k of E.FIXED) for (const u of us) {
+      const m = E.minDoneOn(E.fixedMin(s, t, k, us.length), u, k, day); if (!m) continue;
+      const whole = u.done(k) === day && !u.prog(k).some(e => e.date !== day);
+      out.push({ sid: t.sid, tid: t.id, kind: k, min: m, label: `${E.FIXED_INFO[k].emoji} ${E.FIXED_INFO[k].name}${whole ? '' : ` · ${fmtMin(m)}`}`, sub: u.sub?.name });
     }
     for (const e of t.log) if (e.date === day) out.push({ sid: t.sid, tid: t.id, kind: 'sesion', min: E.sessMin(s, t, e.tech), label: `${E.TECHS[e.tech]?.emoji || '🔁'} ${E.TECHS[e.tech]?.name || 'Repaso'}`, res: e.res });
   }
@@ -123,7 +124,7 @@ function doneToday(day = today) {
 }
 function groupRow(g, day) {
   const s = subj(g.sid);
-  const names = g.tasks.map(k => (k.tid ? unitName(k.tid, k.sub) : 'Examen de otro año'));
+  const names = g.tasks.map(k => (k.tid ? unitName(k.tid, k.sub, k.part, k.parts) : 'Examen de otro año'));
   const tag = g.late ? '<span class="tag bad">atrasada</span>' : g.window ? '<span class="tag">repaso final</span>' : '';
   return `<button class="trow" data-act="group" data-day="${day}" data-key="${esc(g.key)}" style="--c:${esc(s.color)}">
     <span class="temo" aria-hidden="true">${taskEmoji(g)}</span>
@@ -239,7 +240,7 @@ function cardSheet() { const c = C.cardOf(ui.sheet.id), o = state.cards.owned[c.
 function openGroup(day, key) {
   const g = E.groupTasks(plan.days.get(Number(day)) || []).find(x => x.key === key);
   if (!g) return;
-  ui.sheet = { kind: 'group', day: Number(day), sid: g.sid, type: g.kind, tech: g.tech, tids: [...new Set(g.tasks.map(k => k.tid).filter(Boolean))], units: g.tasks.filter(k => k.tid).map(k => ({ tid: k.tid, sub: k.sub || null })), mock: g.kind === 'simulacro', grade: '' };
+  ui.sheet = { kind: 'group', day: Number(day), sid: g.sid, type: g.kind, tech: g.tech, tids: [...new Set(g.tasks.map(k => k.tid).filter(Boolean))], units: g.tasks.filter(k => k.tid).map(k => ({ tid: k.tid, sub: k.sub || null, part: k.part || 1, parts: k.parts || 1, min: k.min })), mock: g.kind === 'simulacro', grade: '' };
   renderSheet();
 }
 function groupSheet() {
@@ -257,8 +258,12 @@ function groupSheet() {
     const k = x.type, info = E.FIXED_INFO[k];
     return `<h2>${info.emoji} ${info.name}</h2><p class="sub">${esc(s.name)} · ${when} · fase fija</p>
       ${state.timer ? '' : `<div class="row-btns"><button class="btn tint small" data-act="g-timer">⏱ Cronometrar</button></div>`}
-      <div class="list in">${x.units.map(u => { const t = S.topicOf(state, u.tid); if (!t) return ''; const sb = u.sub && t.subs.find(v => v.id === u.sub), dn = sb ? sb.done[k] : t.done[k];
-        return `<div class="row"><span class="tl"><b>${esc(sb ? sb.name : t.name)}</b><small>${sb ? esc(t.name) + (dn ? ' · ' : '') : ''}${dn ? `Hecho ${rel(dn)}` : ''}</small></span>${dn ? `<button class="btn small ghost" data-act="fix-undo" data-id="${t.id}" data-sub="${u.sub || ''}" data-k="${k}">Deshacer</button>` : `<button class="btn small" data-act="fix-done" data-id="${t.id}" data-sub="${u.sub || ''}" data-k="${k}">Hecho</button>`}</div>`; }).join('')}</div>
+      <div class="list in">${x.units.map((u, i) => { const t = S.topicOf(state, u.tid); if (!t) return ''; const sb = u.sub && t.subs.find(v => v.id === u.sub), un = sb || t;
+        const multi = u.parts > 1, pr = (un.prog[k] || []), doneNow = multi ? pr.filter(e => e.date === today).length > x.units.slice(0, i).filter(v => v.tid === u.tid && v.sub === u.sub).length : !!un.done[k];
+        const dn = !multi && un.done[k];
+        const info = [sb ? esc(t.name) : '', multi ? `bloque ${u.part} de ${u.parts} · ${fmtMin(u.min)}` : '', dn ? `Hecho ${rel(dn)}` : doneNow ? 'Hecho hoy' : ''].filter(Boolean).join(' · ');
+        return `<div class="row"><span class="tl"><b>${esc(sb ? sb.name : t.name)}</b>${info ? `<small>${info}</small>` : ''}</span>${doneNow ? `<button class="btn small ghost" data-act="${multi ? 'part-undo' : 'fix-undo'}" data-id="${t.id}" data-sub="${u.sub || ''}" data-k="${k}">Deshacer</button>` : `<button class="btn small" data-act="${multi ? 'part-done' : 'fix-done'}" data-id="${t.id}" data-sub="${u.sub || ''}" data-k="${k}" data-n="${u.parts}">Hecho</button>`}</div>`; }).join('')}</div>
+      ${x.units.some(u => u.parts > 1) ? '<p class="hint">Las tareas largas van en bloques para que cada día quede parecido. Si un día te apetece seguir, haz el siguiente bloque: el plan se reajusta.</p>' : ''}
       ${k === 'esquema' || k === 'lectura' ? `<p class="lbl">Prompts para Claude</p>${promptChips(k === 'lectura' ? ['esquema', 'mapa'] : ['esquema', 'mapa', 'flashcards'])}` : ''}
       <div class="actions"><button class="btn sec wide" data-act="close">Cerrar</button></div>`;
   }
@@ -428,7 +433,7 @@ function topicSheet() {
   const s = subj(t.sid), next = nextTaskOf(t.id), log = E.sortLog(t.log).map((e, i) => ({ ...e })).reverse();
   const opts = [...s.techs, ...(s.exercises ? E.PRACTICE : [])];
   return `<label class="field"><span>${esc(s.name)}</span><input class="inp big" data-sheet="tname" value="${esc(t.name)}"></label>
-    <p class="lbl">Fase fija</p><div class="list in">${E.topicSteps(s, t).map(k => { const n = t.subs.filter(x => x.done[k]).length; return `<div class="row"><span class="tl"><b>${E.FIXED_INFO[k].emoji} ${E.FIXED_INFO[k].name}</b><small>${t.done[k] ? `Hecho el ${dshort(t.done[k])}` : t.subs.length ? `${n} de ${t.subs.length} subapartados` : 'Pendiente'}</small></span>${t.done[k] ? `<button class="btn small ghost" data-act="fix-undo" data-id="${t.id}" data-k="${k}">Deshacer</button>` : `<button class="btn small" data-act="fix-done" data-id="${t.id}" data-k="${k}">${t.subs.length ? 'Todo hecho' : 'Hecho'}</button>`}</div>`; }).join('')}</div>
+    <p class="lbl">Fase fija</p><div class="list in">${E.topicSteps(s, t).map(k => { const n = t.subs.filter(x => x.done[k]).length; return `<div class="row"><span class="tl"><b>${E.FIXED_INFO[k].emoji} ${E.FIXED_INFO[k].name}</b><small>${t.done[k] ? `Hecho el ${dshort(t.done[k])}` : t.subs.length ? `${n} de ${t.subs.length} subapartados` : t.prog[k]?.length ? `${Math.round(t.prog[k].reduce((a, e) => a + e.f, 0) * 100)} % hecho (por bloques)` : 'Pendiente'}</small></span>${t.done[k] ? `<button class="btn small ghost" data-act="fix-undo" data-id="${t.id}" data-k="${k}">Deshacer</button>` : `<button class="btn small" data-act="fix-done" data-id="${t.id}" data-k="${k}">${t.subs.length ? 'Todo hecho' : 'Hecho'}</button>`}</div>`; }).join('')}</div>
     <div class="card form in">${s.exercises ? `<label class="arow"><span><b>Tiene ejercicios</b><small>Si no, se salta el paso de ejercicios y sus repasos son solo de teoría</small></span><input type="checkbox" class="switch" data-tex="${t.id}"${E.hasEx(s, t) ? ' checked' : ''}></label>` : ''}
       <div class="arow"><span><b>Tamaño</b><small>${t.w > 1 ? 'Más largo que un tema normal: más tiempo en cada paso' : t.w < 1 ? 'Más corto que un tema normal' : 'Un tema normal'}</small></span><div class="stepper"><button data-act="t-w" data-id="${t.id}" data-v="-0.5" aria-label="Menos">−</button><b>×${String(t.w).replace('.', ',')}</b><button data-act="t-w" data-id="${t.id}" data-v="0.5" aria-label="Más">+</button></div></div></div>
     <p class="lbl">Subapartados <small>para partir un tema largo en trozos de un día</small></p>
@@ -703,6 +708,7 @@ function viewSettings() {
     ${offs.length ? `<h2 class="sh">Días cambiados</h2><section class="card list">${offs.map(([d, m]) => `<div class="row"><span class="tl"><b>${cap1(dlong(d))}</b><small>${m ? fmtMin(m) : 'Libre'}</small></span><button class="btn small ghost" data-act="day-reset" data-d="${d}">Quitar</button></div>`).join('')}</section>` : ''}
     <h2 class="sh">Organización</h2><section class="card form">
       <div class="arow"><span><b>Asignaturas como mucho al día</b><small>No hace falta tocarlas todas cada día</small></span><div class="stepper"><button data-act="set-max" data-v="-1" aria-label="Menos">−</button><b>${state.settings.maxSubjects || 'Sin límite'}</b><button data-act="set-max" data-v="1" aria-label="Más">+</button></div></div>
+      <div class="arow"><span><b>Bloque máximo</b><small>Las tareas de la fase fija más largas se parten en bloques iguales (p. ej. 1 h 30 → 2 × 45 min) y se reparten para que los días queden parejos</small></span><div class="stepper"><button data-act="set-block" data-v="-15" aria-label="Menos">−</button><b>${state.settings.block ? fmtMin(state.settings.block) : 'Sin partir'}</b><button data-act="set-block" data-v="15" aria-label="Más">+</button></div></div>
       <div class="arow"><span><b>Ritmo</b><small>Qué parte de tus horas lleno con tareas. Cambia con lo que respondes cada mañana sobre el día anterior</small></span><b class="big-n">${Math.round(state.settings.factor * 100)} %</b></div>
       ${state.settings.factor < 1 ? '<button class="btn tint small" data-act="factor-reset">Volver al 100 %</button>' : ''}
       <p class="hint">El plan reparte la carga para que cada día se parezca al siguiente (salvo los días que tú cambias), adelantando un poco algún repaso si un día queda flojo.</p></section>
@@ -782,6 +788,9 @@ function onClick(e) {
     }
     case 'fix-done': S.setFixed(state, id, el.dataset.k, today, el.dataset.sub || null); return commit(`${E.FIXED_INFO[el.dataset.k].name} hecha ✓`);
     case 'fix-undo': S.setFixed(state, id, el.dataset.k, null, el.dataset.sub || null); return commit('Deshecho');
+    case 'part-done': { S.addPart(state, id, el.dataset.k, today, el.dataset.sub || null, 1 / Number(el.dataset.n || 1)); return commit('Bloque hecho ✓'); }
+    case 'part-undo': S.undoPart(state, id, el.dataset.k, today, el.dataset.sub || null); return commit('Deshecho');
+    case 'set-block': { const v = state.settings.block + Number(el.dataset.v); state.settings.block = v < 30 ? (Number(el.dataset.v) < 0 ? 0 : 30) : Math.min(180, v); return commit(); }
     case 'pr': {
       const x = ui.sheet, k = el.dataset.k;
       const ts = x.kind === 'topic' ? [S.topicOf(state, x.id)] : x.tids.map(v => S.topicOf(state, v));

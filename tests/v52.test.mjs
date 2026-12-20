@@ -75,3 +75,39 @@ test('cromos: uno por día completado y uno cada 5 h; temporada primero', () => 
   const back = S.importText(S.exportText(s));
   assert.equal(C.ownedCount(back.cards), C.ownedCount(s.cards));
 });
+
+test('bloques: una lectura de 1 h 30 se parte en 2 × 45 y se puede hacer por partes', () => {
+  const { s, sj, ts } = setup({ exercises: false }, 4);
+  S.updateSubject(s, sj.id, { mins: { lectura: 90 } }, T0);
+  s.settings.block = 60;
+  let lec = all(E.buildPlan(s, T0)).filter(k => k.kind === 'lectura');
+  assert.equal(lec.length, 8);
+  assert.ok(lec.every(k => k.min === 45 && k.parts === 2));
+  // por cada tema, el bloque 2 nunca va antes que el 1
+  for (const t of ts) { const l = lec.filter(k => k.tid === t.id); assert.ok(l[0].part === 1 && l[0].day <= l[1].day); }
+  S.addPart(s, ts[0].id, 'lectura', T0, null, 1 / 2);
+  lec = all(E.buildPlan(s, T0)).filter(k => k.kind === 'lectura' && k.tid === ts[0].id);
+  assert.deepEqual(lec.map(k => k.part), [2]);
+  assert.ok(!ts[0].done.lectura);
+  S.addPart(s, ts[0].id, 'lectura', T0, null, 1 / 2);
+  assert.equal(ts[0].done.lectura, T0);
+  S.undoPart(s, ts[0].id, 'lectura', T0, null);
+  assert.ok(!ts[0].done.lectura && ts[0].prog.lectura.length === 1);
+  s.settings.block = 0; // sin partir
+  assert.equal(all(E.buildPlan(s, T0)).filter(k => k.kind === 'lectura').length, 4);
+});
+
+test('bloques: partir las tareas largas hace que la fase fija quepa en sus días', () => {
+  const mk = block => {
+    const s = S.emptyState(); s.week = Array(7).fill(300); s.settings.block = block;
+    const a = S.addSubject(s, { name: 'BV', exam: '2027-01-20', exercises: true }, T0); S.addTopics(s, a.id, Array.from({ length: 6 }, (_, i) => 'A' + i));
+    S.updateSubject(s, a.id, { mins: { lectura: 90, esquema: 120, ejercicios: 90 } }, T0);
+    const b = S.addSubject(s, { name: 'GEN', exam: '2027-01-25' }, T0); S.addTopics(s, b.id, Array.from({ length: 5 }, (_, i) => 'B' + i));
+    const p = E.buildPlan(s, T0);
+    return { p, slip: p.warnings.some(w => w.type === 'bloque-largo') };
+  };
+  assert.ok(mk(0).slip, 'enteras no caben');
+  const sp = mk(60);
+  assert.ok(!sp.slip, 'en bloques sí');
+  for (const [d, l] of sp.p.days) if (!sp.p.reserved.get(d)) assert.ok(l.reduce((a, k) => a + k.min, 0) <= sp.p.cap(d));
+});

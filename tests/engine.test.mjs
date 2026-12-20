@@ -44,7 +44,7 @@ test('con ejercicios: van tras los esquemas y la fase variable alterna teoría y
   const { s, sj, ts } = world({ exercises: true, n: 4 });
   const p = E.buildPlan(s, TODAY), T = D(TODAY);
   const ex = all(p).filter(k => k.kind === 'ejercicios');
-  assert.equal(ex.length, 4);
+  assert.equal(new Set(ex.map(k => k.tid)).size, 4); // 90 min: puede ir en 2 bloques
   assert.ok(ex.every(k => k.day >= T + 7 && k.day <= T + 8));
   for (const t of ts) {
     const ses = all(p).filter(k => k.tid === t.id && k.kind === 'sesion' && !k.window).sort((a, b) => a.day - b.day);
