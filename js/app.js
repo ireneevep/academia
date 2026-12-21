@@ -4,7 +4,7 @@ import * as E from './engine.js';
 import * as S from './store.js';
 import * as C from './cards.js';
 
-const VERSION = '5.3.0';
+const VERSION = '5.4.0';
 let state, today, plan;
 const ui = { view: 'hoy', sid: null, stack: [], sheet: null, calMonth: null, calDay: null, calMode: 'plan', heatYear: null, animate: false, lastPhase: null, hday: null, reveal: null };
 
@@ -369,8 +369,12 @@ function viewSubject() {
   const exN = ts.filter(t => E.hasEx(s, t)).length;
   html += `<h2 class="sh">Fase fija</h2><section class="card form">
     <label class="arow"><span><b>Empiezo el</b></span><input type="date" class="inp date" data-sf="fixed.start" data-sid="${s.id}" value="${s.fixed.start}"></label>
-    ${stepper('fixed.lectura', s.fixed.lectura, '📖 Leer todos los temas', { sid: s.id, fmt: days, sub: ts.length ? `≈ ${perDay('lectura')} temas al día` : '' })}
-    ${stepper('fixed.esquema', s.fixed.esquema, '🗂️ Hacer los esquemas', { sid: s.id, fmt: days, sub: ts.length ? `≈ ${perDay('esquema')} al día` : '' })}
+    <p class="lbl in">Cómo hacer las vueltas</p>
+    <div class="seg"><button aria-pressed="${s.fixedMode !== 'tema'}" data-act="s-mode" data-sid="${s.id}" data-k="asignatura">Por asignatura</button><button aria-pressed="${s.fixedMode === 'tema'}" data-act="s-mode" data-sid="${s.id}" data-k="tema">Por tema</button></div>
+    <p class="hint first">${s.fixedMode === 'tema' ? 'Lees y esquematizas cada tema seguido (tema 1: lectura → esquema; luego el tema 2…). Los ejercicios van todos juntos al final.' : 'Primero lees todos los temas, luego haces todos los esquemas y después los ejercicios.'}</p>
+    ${s.fixedMode === 'tema' ? stepper('fixed.tema', E.temaDays(s), '📖🗂️ Leer y esquematizar todo', { sid: s.id, fmt: days, sub: ts.length ? (ts.length > E.temaDays(s) ? `≈ ${Math.ceil(ts.length / E.temaDays(s))} temas al día` : E.temaDays(s) / ts.length < 1.5 ? '≈ 1 tema al día' : `≈ 1 tema cada ${Math.round(E.temaDays(s) / ts.length)} días`) : '' })
+    : `${stepper('fixed.lectura', s.fixed.lectura, '📖 Leer todos los temas', { sid: s.id, fmt: days, sub: ts.length ? `≈ ${perDay('lectura')} temas al día` : '' })}
+    ${stepper('fixed.esquema', s.fixed.esquema, '🗂️ Hacer los esquemas', { sid: s.id, fmt: days, sub: ts.length ? `≈ ${perDay('esquema')} al día` : '' })}`}
     ${sw('exercises', s.exercises, 'Tiene ejercicios', s.id, 'Van después de los esquemas y luego se repasan en la fase variable')}
     ${s.exercises && ts.length ? `<p class="lbl in">Temas con ejercicios <small>${exN} de ${ts.length} · toca para cambiar</small></p><div class="chips">${ts.map(t => `<button class="chip${E.hasEx(s, t) ? ' on' : ''}" data-act="t-ex" data-id="${t.id}" title="${esc(t.name)}">${E.hasEx(s, t) ? '🧮 ' : ''}${esc(shortName(t.name))}</button>`).join('')}</div>` : ''}
     ${s.exercises && exN ? stepper('fixed.ejercicios', s.fixed.ejercicios, '🧮 Hacer los ejercicios', { sid: s.id, fmt: days, sub: `≈ ${perDay('ejercicios')} temas al día` }) : ''}
@@ -794,7 +798,8 @@ function onClick(e) {
     case 'subj-del': if (!confirm(`¿Eliminar «${subj(ui.sid).name}» con todos sus temas y repasos?`)) return; S.deleteSubject(state, ui.sid); ui.stack = []; ui.view = 'asignaturas'; return commit('Asignatura eliminada');
     case 's-step': {
       const s = subj(el.dataset.sid), [g, k] = el.dataset.f.split('.'), d = Number(el.dataset.v);
-      const patch = k ? { [g]: { [k]: s[g][k] + d } } : { [g]: s[g] + d };
+      const cur = g === 'fixed' && k === 'tema' ? E.temaDays(s) : k ? s[g][k] : s[g];
+      const patch = k ? { [g]: { [k]: cur + d } } : { [g]: cur + d };
       S.updateSubject(state, s.id, patch, today); return commit();
     }
     case 's-tech': {
@@ -832,6 +837,7 @@ function onClick(e) {
     case 'sub-add': { const v = sheetVal('subname'); if (!v?.value.trim()) return toast('Escribe el nombre'); S.addSub(state, id, v.value); return commit('Subapartado añadido'); }
     case 'sub-del': if (!confirm('¿Quitar este subapartado?')) return; S.deleteSub(state, id, el.dataset.sub); return commit();
     case 'sub-fix': { const t = S.topicOf(state, id), x = t.subs.find(v => v.id === el.dataset.sub), k = el.dataset.k; S.setFixed(state, id, k, x.done[k] ? null : today, x.id); return commit(); }
+    case 's-mode': { const s = subj(el.dataset.sid), k = el.dataset.k; S.updateSubject(state, s.id, { fixedMode: k, fixed: k === 'tema' ? { tema: E.temaDays(s) } : {} }, today); return commit(k === 'tema' ? 'Vueltas por tema' : 'Vueltas por asignatura'); }
     case 's-fmt': { const s = subj(el.dataset.sid), k = el.dataset.k; S.updateSubject(state, s.id, { format: { ...s.format, [k]: !s.format[k] } }, today); return commit(); }
     case 'rec-apply': {
       const s = subj(el.dataset.sid), r = E.recommend(state, s, today); if (!r) return;

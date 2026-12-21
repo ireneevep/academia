@@ -48,12 +48,14 @@ export function normSubject(x, today = todayISO()) {
   const mins = {}; for (const k of Object.keys(E.DEFAULT_MINS)) mins[k] = clampN(x.mins?.[k], 5, 600, E.DEFAULT_MINS[k]);
   const fixed = { start: iso(x.fixed?.start) || today };
   for (const k of E.FIXED) fixed[k] = clampN(x.fixed?.[k], 1, 60, E.DEFAULT_FIXED[k]);
+  if (x.fixed?.tema != null) fixed.tema = clampN(x.fixed.tema, 1, 90, fixed.lectura + fixed.esquema); // días para leer y esquematizar «por tema»
   const techs = Array.isArray(x.techs) ? x.techs.filter(k => E.THEORY.includes(k)) : E.THEORY.slice();
   return {
     id: x.id || uid('s'), name: String(x.name || 'Asignatura').slice(0, 60), color: x.color || COLORS[0],
     exam: iso(x.exam), exercises: !!x.exercises, past: !!x.past, reviewDays: clampN(x.reviewDays, 0, 14, 3),
     fixed, techs: techs.length ? techs : E.THEORY.slice(), mins,
     target: clampN(x.target, 5, 10, 9),
+    fixedMode: x.fixedMode === 'tema' ? 'tema' : 'asignatura',
     format: Object.fromEntries(Object.keys(E.FORMATS).filter(k => x.format?.[k]).map(k => [k, true]))
   };
 }

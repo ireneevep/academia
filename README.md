@@ -53,6 +53,12 @@ Cada sesión tiene un botón **«Copiar prompt para Claude»** que pide pregunta
 - Los días lejanos del calendario suponen que cada repaso te sale bien. Si no, el tema vuelve antes.
 - El plan solo es tan bueno como tus respuestas: «me lo sé» debería significar que lo has dicho o escrito sin mirar.
 
+## Novedades de la 5.4
+
+- **Vueltas por tema o por asignatura** (Asignatura → Fase fija):
+  - **Por asignatura**, como hasta ahora: leer todos los temas, luego todos los esquemas y después los ejercicios.
+  - **Por tema**: lectura y esquema de cada tema seguidos, que pueden ir el mismo día. Luego el siguiente tema, y los ejercicios todos juntos al final. Eliges cuántos días dar a leer y esquematizar todo, y cuántos a los ejercicios.
+
 ## Novedades de la 5.3
 
 - **Para quien estudia de noche**: entre las 0:00 y las 6:00 (hora configurable en Ajustes → Organización), la app pregunta si sigues con el día anterior o empiezas el nuevo. Mientras no contestes, sigues en el de ayer; a partir de esa hora siempre es el día nuevo. En Hoy aparece un aviso 🌙 con un botón para empezar el día nuevo.

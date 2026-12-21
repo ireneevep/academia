@@ -23,8 +23,13 @@ export const FIXED = ['lectura', 'esquema', 'ejercicios'];
 export const FIXED_INFO = {
   lectura: { name: 'Lectura', emoji: '📖', verb: 'Leer' },
   esquema: { name: 'Esquema', emoji: '🗂️', verb: 'Esquematizar' },
-  ejercicios: { name: 'Ejercicios', emoji: '🧮', verb: 'Hacer los ejercicios de' }
+  ejercicios: { name: 'Ejercicios', emoji: '🧮', verb: 'Hacer los ejercicios de' },
+  tema: { name: 'Lectura + esquema, tema a tema', emoji: '📖', verb: 'Leer y esquematizar' }
 };
+/** Cómo se organiza la fase fija: «asignatura» (leer todo → esquemas de todo → ejercicios)
+    o «tema» (leer y esquematizar cada tema seguido; los ejercicios, todos juntos al final). */
+export const stagesOf = s => (s.fixedMode === 'tema' ? [['lectura', 'esquema'], ...(s.exercises ? [['ejercicios']] : [])] : stepsOf(s).map(k => [k]));
+export const temaDays = s => Math.max(1, Math.round(s.fixed?.tema || (s.fixed?.lectura || 1) + (s.fixed?.esquema || 1)));
 export const TECHS = {
   recitar: { name: 'Recitar en voz alta', emoji: '🗣️', cat: 'teoria', how: 'Sin mirar: explica el tema en voz alta siguiendo tu esquema de memoria. Luego compara con el esquema y marca lo que se te olvidó.' },
   cuestionario: { name: 'Cuestionario', emoji: '❓', cat: 'teoria', how: 'Responde preguntas cortas o tipo test sin mirar los apuntes y corrige después. Si no tienes, pídeselas a Claude.' },
@@ -167,43 +172,48 @@ export function buildPlan(st, todayIso) {
     let cursor = toDay(s.fixed?.start || todayIsoStr);
     const prev = new Map();
     const blocks = [];
-    for (const k of stepsOf(s)) {
-      const n = Math.max(1, Math.round(s.fixed?.[k] || 1));
+    for (const ks of stagesOf(s)) {
+      const tema = ks.length > 1;
+      const n = tema ? temaDays(s) : Math.max(1, Math.round(s.fixed?.[ks[0]] || 1));
       const bd = []; let d = cursor, guard = 0;
       while (bd.length < n && guard++ < 2000) { if (okFor(d, s.id)) bd.push(d); d++; }
       cursor = d;
-      const block = { k, from: bd[0], to: bd[bd.length - 1] };
+      const block = { k: tema ? 'tema' : ks[0], ks, from: bd[0], to: bd[bd.length - 1] };
       blocks.push(block);
-      const units = ts.filter(t => topicSteps(s, t).includes(k)).flatMap(t => unitsOf(t).map((u, _, all) => ({ ...u, t, parts: all.length })));
-      const pend = units.filter(u => !u.done(k));
-      const doneToday = units.filter(u => u.done(k) === todayIsoStr).length;
+      // por asignatura: un paso para todos los temas; por tema: lectura y esquema de cada tema seguidos
+      const entries = [];
+      for (const t of ts) { const us = unitsOf(t); for (const u0 of us) { const u = { ...u0, t, parts: us.length }; for (const k of ks) if (topicSteps(s, t).includes(k)) entries.push({ u, k }); } }
+      const pend = entries.filter(e => !e.u.done(e.k));
+      const doneToday = entries.filter(e => e.u.done(e.k) === todayIsoStr).length;
       let fut = bd.filter(x => x >= T);
       const late = !fut.length;
       if (late && pend.length) { // el bloque ya pasó: lo que falta, desde hoy y al mismo ritmo
-        const rate = Math.max(1, Math.ceil(units.length / n));
+        const rate = Math.max(1, Math.ceil(entries.length / n));
         fut = []; let x = T, g = 0;
         while (fut.length < Math.ceil((pend.length + doneToday) / rate) && g++ < 2000) { if (okFor(x, s.id)) fut.push(x); x++; }
       }
       // las tareas largas se parten en bloques iguales (lo ya hecho de un tema a medias no se repite)
       const pieces = [];
-      for (const u of pend) {
-        const full = fixedMin(s, u.t, k, u.parts), n = partsOf(full, maxBlock), dn = Math.min(n - 1, Math.round(fracOf(u, k) * n));
-        const base = r5(full / n); // bloques iguales; el último ajusta para no inflar el total
-        for (let i = dn; i < n; i++) pieces.push({ u, min: i === n - 1 ? Math.max(5, full - base * (n - 1)) : base, part: i + 1, parts: n });
+      for (const { u, k } of pend) {
+        const full = fixedMin(s, u.t, k, u.parts), n2 = partsOf(full, maxBlock), dn = Math.min(n2 - 1, Math.round(fracOf(u, k) * n2));
+        const base = r5(full / n2); // bloques iguales; el último ajusta para no inflar el total
+        for (let i = dn; i < n2; i++) pieces.push({ u, k, min: i === n2 - 1 ? Math.max(5, full - base * (n2 - 1)) : base, part: i + 1, parts: n2 });
       }
       // reparto por tiempo, no por número: un tema largo ocupa más hueco del bloque
       const mins = pieces.map(x => x.min), tot = mins.reduce((a, b) => a + b, 0) || 1;
-      const leadMin = fut[0] === T ? units.reduce((a, u) => a + minDoneOn(fixedMin(s, u.t, k, u.parts), u, k, todayIsoStr), 0) : 0;
+      const leadMin = fut[0] === T ? entries.reduce((a, e) => a + minDoneOn(fixedMin(s, e.u.t, e.k, e.u.parts), e.u, e.k, todayIsoStr), 0) : 0;
       let acc = leadMin;
       pieces.forEach((x, i) => {
-        const u = x.u, mid = acc + mins[i] / 2; acc += mins[i];
+        const u = x.u, k = x.k, mid = acc + mins[i] / 2; acc += mins[i];
         let ideal = fut[Math.min(fut.length - 1, Math.floor(mid * fut.length / (tot + leadMin)))];
         const p = prev.get(u.uid);
-        if (p != null && (p.k === k ? ideal < p.d : ideal <= p.d)) { ideal = p.k === k ? p.d : p.d + 1; let g = 0; while (!okFor(ideal, s.id) && g++ < 400) ideal++; }
+        const same = p && (p.k === k || (tema && ks.includes(p.k))); // mismo paso, o lectura → esquema del mismo tema: puede ser el mismo día
+        if (p != null && (same ? ideal < p.d : ideal <= p.d)) { ideal = same ? p.d : p.d + 1; let g = 0; while (!okFor(ideal, s.id) && g++ < 400) ideal++; }
         prev.set(u.uid, { d: ideal, k });
-        fixedStatic.push({ s, t: u.t, uid: u.uid, sub: u.sub, k, min: mins[i], part: x.part, parts: x.parts, ideal, deadline: late ? ideal : Math.max(ideal, block.to), release: late ? T : Math.max(T, block.from), late });
+        fixedStatic.push({ s, t: u.t, uid: u.uid, sub: u.sub, k, chain: tema && k !== ks[0], min: mins[i], part: x.part, parts: x.parts, ideal, deadline: late ? ideal : Math.max(ideal, block.to), release: late ? T : Math.max(T, block.from), late });
       });
-      for (const u of units) if (u.done(k)) prev.delete(u.uid);
+      const pendU = new Set(pend.map(e => e.u.uid));
+      for (const e of entries) if (!pendU.has(e.u.uid)) prev.delete(e.u.uid);
     }
     const fixedEnd = blocks.length ? blocks[blocks.length - 1].to : T;
     if (W != null && fixedEnd >= W) warnings.push({ type: 'fija-tarde', sid: s.id, day: fixedEnd });
@@ -236,7 +246,7 @@ export function buildPlan(st, todayIso) {
     });
     const actBy = new Map(act.map(a => [a.t.id, a]));
     // un bloque puede ir el mismo día que el anterior del mismo paso; un paso nuevo, al día siguiente
-    const ready = (it, d) => it.day == null && it.release <= d && (!it.prev || (it.prev.day != null && (it.prev.day < d || (it.prev.day === d && it.prev.k === it.k))));
+    const ready = (it, d) => it.day == null && it.release <= d && (!it.prev || (it.prev.day != null && (it.prev.day < d || (it.prev.day === d && (it.prev.k === it.k || it.chain)))));
     for (let d = T; d <= horizon; d++) {
       const c = cap(d);
       if (c <= 0) continue;
@@ -265,7 +275,7 @@ export function buildPlan(st, todayIso) {
       // tras un bloque, el siguiente del mismo tema y paso si también toca hoy y cabe
       const takeChain = (it, why, ok) => {
         left -= takeFixed(it, why);
-        for (let nx = it.next; nx && nx.k === it.k && nx.day == null && nx.ideal <= d && ok(nx.min); nx = nx.next) left -= takeFixed(nx, why);
+        for (let nx = it.next; nx && (nx.k === it.k || nx.chain) && nx.day == null && nx.ideal <= d && ok(nx.min); nx = nx.next) left -= takeFixed(nx, why);
       };
       // 1) lo que no puede esperar (fin del bloque)
       for (const it of items) if (ready(it, d) && it.deadline <= d && it.min <= hard()) left -= takeFixed(it, 'forced');
@@ -484,10 +494,11 @@ export function recommend(st, s, todayIso) {
   const others = (st.subjects || []).filter(x => x.id !== s.id && x.exam && toDay(x.exam) > T).length;
   const share = Math.max(30, avg / Math.max(1, Math.min(st.settings?.maxSubjects || 3, others + 1)));
   const fixed = {}; let fixedDays = 0;
-  for (const k of stepsOf(s)) {
+  for (const ks of stagesOf(s)) {
+    const k = ks.length > 1 ? 'tema' : ks[0];
     // solo lo que queda por hacer (los subapartados cuentan por separado)
-    const total = ts.filter(t => topicSteps(s, t).includes(k)).reduce((a, t) => { const us = unitsOf(t); return a + us.filter(u => !u.done(k)).length * fixedMin(s, t, k, us.length); }, 0);
-    if (!total) { fixed[k] = s.fixed?.[k] || 1; continue; }
+    const total = ks.reduce((sum, kk) => sum + ts.filter(t => topicSteps(s, t).includes(kk)).reduce((a, t) => { const us = unitsOf(t); return a + us.filter(u => !u.done(kk)).length * fixedMin(s, t, kk, us.length); }, 0), 0);
+    if (!total) { fixed[k] = k === 'tema' ? temaDays(s) : s.fixed?.[k] || 1; continue; }
     fixed[k] = Math.min(30, Math.max(1, Math.ceil(total / (share * 0.85))));
     fixedDays += fixed[k];
   }

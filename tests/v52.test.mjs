@@ -140,3 +140,24 @@ test('importancia: los temas clave se repasan antes y más en el repaso final', 
   const win = id => all(p).filter(k => k.tid === id && k.window).length;
   assert.ok(win(ts[0].id) > win(ts[1].id) && win(ts[1].id) > win(ts[2].id));
 });
+
+test('vueltas por tema: lectura y esquema de cada tema seguidos; ejercicios todos al final', () => {
+  const { s, sj, ts } = setup({ exercises: true, exam: '2027-01-30' }, 4);
+  S.updateSubject(s, sj.id, { fixedMode: 'tema', fixed: { tema: 4, ejercicios: 2 } }, T0);
+  assert.equal(S.subjectOf(s, sj.id).fixed.tema, 4);
+  const p = E.buildPlan(s, T0), fx = all(p).filter(k => ['lectura', 'esquema', 'ejercicios'].includes(k.kind));
+  const dayOf = (tid, k) => fx.find(x => x.tid === tid && x.kind === k).day;
+  for (const t of ts) assert.ok(dayOf(t.id, 'lectura') <= dayOf(t.id, 'esquema'), 'esquema tras su lectura');
+  // tema a tema: el esquema del tema 1 llega antes que la lectura del tema 4
+  assert.ok(dayOf(ts[0].id, 'esquema') < dayOf(ts[3].id, 'lectura'));
+  // los ejercicios, todos después del último esquema
+  const lastEsq = Math.max(...ts.map(t => dayOf(t.id, 'esquema')));
+  assert.ok(fx.filter(k => k.kind === 'ejercicios').every(k => k.day > lastEsq));
+  assert.deepEqual(p.info.get(sj.id).blocks.map(b => b.k), ['tema', 'ejercicios']);
+  // por asignatura (por defecto): todas las lecturas antes que cualquier esquema
+  S.updateSubject(s, sj.id, { fixedMode: 'asignatura' }, T0);
+  const q = all(E.buildPlan(s, T0));
+  assert.ok(Math.max(...q.filter(k => k.kind === 'lectura').map(k => k.day)) < Math.min(...q.filter(k => k.kind === 'esquema').map(k => k.day)));
+  const r = E.recommend(s, { ...S.subjectOf(s, sj.id), fixedMode: 'tema' }, T0);
+  assert.ok(r.fixed.tema >= 1 && r.fixed.lectura == null);
+});
