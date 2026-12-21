@@ -78,7 +78,10 @@ const prefOf = s => new Set(Object.keys(FORMATS).filter(k => s.format?.[k]).flat
 const practiceHeavy = s => !!s.format?.problemas && Object.keys(FORMATS).filter(k => s.format?.[k]).length === 1;
 /** Cuánto se acortan (o alargan) los intervalos según la nota objetivo: con un 10, más repasos y más juntos. */
 export const targetMul = s => { const g = Number(s.target) || 9; return g >= 10 ? 0.7 : g >= 9 ? 0.85 : g >= 8 ? 1 : g >= 7 ? 1.15 : 1.3; };
-export const iv = (s, level) => Math.max(1, Math.round(LADDER[Math.min(level, LADDER.length - 1)] * targetMul(s)));
+/** Importancia del tema: 1 poca, 2 normal, 3 clave. Los temas clave se repasan más a menudo; los de poca, menos. */
+export const IMPORTANCE = { 1: { name: 'Poca', emoji: '', mul: 1.35 }, 2: { name: 'Normal', emoji: '', mul: 1 }, 3: { name: 'Clave', emoji: '⭐', mul: 0.7 } };
+export const impOf = t => (IMPORTANCE[t?.imp] ? Number(t.imp) : 2);
+export const iv = (s, level, t = null) => Math.max(1, Math.round(LADDER[Math.min(level, LADDER.length - 1)] * targetMul(s) * IMPORTANCE[impOf(t)].mul));
 /** Nivel por debajo del cual un tema cuenta como «flojo» (más exigente cuanto más alta la nota objetivo). */
 export const weakLevel = s => ((Number(s.target) || 9) >= 9 ? 2 : 1);
 export const catOf = tech => TECHS[tech]?.cat || 'teoria';
@@ -227,9 +230,9 @@ export function buildPlan(st, todayIso) {
     const unitsLeft = new Map([...byTopic].map(([k, v]) => [k, v.size])), entryMax = new Map();
     const act = topicInit.map(x => {
       const pending = byTopic.has(x.t.id);
-      const base = x.last != null ? x.last + iv(x.s, x.level) : null;
+      const base = x.last != null ? x.last + iv(x.s, x.level, x.t) : null;
       const due = pending ? null : base != null ? base : x.lastDone != null ? x.lastDone + 1 : T;
-      return { ...x, hist: x.hist.slice(), due, realDue: due, gap: x.last != null ? iv(x.s, x.level) : 0, base, override: x.t.next || null, lastDay: null };
+      return { ...x, hist: x.hist.slice(), due, realDue: due, gap: x.last != null ? iv(x.s, x.level, x.t) : 0, base, override: x.t.next || null, lastDay: null };
     });
     const actBy = new Map(act.map(a => [a.t.id, a]));
     // un bloque puede ir el mismo día que el anterior del mismo paso; un paso nuevo, al día siguiente
@@ -277,7 +280,7 @@ export function buildPlan(st, todayIso) {
         left -= m; sd.add(tech); sameDay.set(a.s.id, sd); subjects.add(a.s.id);
         push({ day: d, sid: a.s.id, tid: a.t.id, kind: 'sesion', tech, min: m, late: d === T && a.realDue != null && a.realDue < T, window: false });
         a.hist.push(tech); a.override = null; a.lastDay = d;
-        a.level = step(a.level, 3); a.gap = iv(a.s, a.level); a.due = d + a.gap;   // proyección: supone que te sale bien
+        a.level = step(a.level, 3); a.gap = iv(a.s, a.level, a.t); a.due = d + a.gap;   // proyección: supone que te sale bien
         return true;
       };
       const valid = a => a.due != null && (a.W == null || d < a.W) && (a.E == null || d < a.E);
@@ -327,7 +330,7 @@ export function buildPlan(st, todayIso) {
     const ts = topicsOf(s.id).map(t => {
       const a = actBy.get(t.id);
       return { t, sx: hasEx(s, t) ? s : { ...s, exercises: false }, level: a?.level ?? levelOf(t.log), hist: a ? a.hist.slice() : sortLog(t.log).map(x => x.tech).filter(Boolean), override: t.next || null };
-    }).sort((x, y) => x.level - y.level || x.t.pos - y.t.pos);
+    }).sort((x, y) => x.level - y.level || impOf(y.t) - impOf(x.t) || x.t.pos - y.t.pos);
     const firstTech = s.format?.test && !s.format?.desarrollo ? 'cuestionario' : 'examen';
     const mock = s.past && !(st.mocks || []).some(m => m.sid === s.id && toDay(m.date) >= W - 7);
     wd.forEach((d, r) => {
@@ -335,7 +338,10 @@ export function buildPlan(st, todayIso) {
       if (mock && r === 0) { push({ day: d, sid: s.id, tid: null, kind: 'simulacro', tech: null, min: s.mins.simulacro, late: false, window: true }); left -= s.mins.simulacro; }
       const sd = new Set(r === 0 && (s.techs || THEORY).includes(firstTech) ? [firstTech] : []);
       const practiceDay = s.exercises && (practiceHeavy(s) ? r % 3 !== 2 : r % 2 === 0);
-      const round = r > 0 && (Number(s.target) || 9) >= 9 ? [...ts, ...ts.filter(x => x.level < weakLevel(s))] : ts; // con nota alta, los flojos dos veces
+      // con nota alta, los flojos dos veces; los temas clave, siempre dos veces; los de poca importancia, un día sí y otro no
+      const hi = (Number(s.target) || 9) >= 9;
+      const base = ts.filter(x => impOf(x.t) !== 1 || r % 2 === 0);
+      const round = r > 0 ? [...base, ...base.filter(x => (hi && x.level < weakLevel(s)) || impOf(x.t) === 3)] : base;
       for (const x of round) {
         if (d === T && (x.t.log || []).some(l => l.date === fromDay(T))) continue;
         const tech = chooseTech(x.sx, x.hist, sd, x.override, practiceDay && hasEx(s, x.t) ? 'practica' : 'teoria');

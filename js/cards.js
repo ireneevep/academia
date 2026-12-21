@@ -6,6 +6,7 @@ import { toDay } from './engine.js';
 /** Colecciones de temporada: [mes, día] de inicio y fin (ambos incluidos). */
 export const SETS = {
   base: { name: 'Biotecnología', emoji: '🧬' },
+  arquitectura: { name: 'Arquitectura', emoji: '🏛️' },
   navidad: { name: 'Especial Navidad', emoji: '🎄', from: [12, 15], to: [1, 7] },
   sanvalentin: { name: 'San Valentín', emoji: '💘', from: [2, 7], to: [2, 15] },
   entroido: { name: 'Entroido', emoji: '🎭', carnaval: true },
@@ -37,6 +38,27 @@ export const CARDS = [
   { id: 'southern', set: 'base', emoji: '🧭', name: 'Southern blot', fact: 'Lleva el nombre de Edwin Southern (1975). «Northern» y «western» blot son juegos de palabras a partir de su apellido.' },
   { id: 'okazaki', set: 'base', emoji: '🧩', name: 'Fragmentos de Okazaki', fact: 'Son los trozos cortos de ADN que se sintetizan en la hebra retardada durante la replicación y que luego une la ADN ligasa.' },
   { id: 'peni', set: 'base', emoji: '🍄', name: 'Penicilina', fact: 'Alexander Fleming observó en 1928 que el hongo Penicillium inhibía el crecimiento de Staphylococcus.' },
+  // ---- Arquitectura
+  { id: 'obradoiro', set: 'arquitectura', emoji: '⛪', name: 'Fachada del Obradoiro', fact: 'La fachada barroca de la Catedral de Santiago es obra de Fernando de Casas Novoa (siglo XVIII) y protege detrás el Pórtico da Gloria, románico.' },
+  { id: 'portico', set: 'arquitectura', emoji: '🗿', name: 'Pórtico da Gloria', fact: 'Lo talló el Maestro Mateo. Una inscripción en el dintel lleva la fecha de 1188.' },
+  { id: 'gaias', set: 'arquitectura', emoji: '🏔️', name: 'Cidade da Cultura', fact: 'La diseñó el arquitecto estadounidense Peter Eisenman en el monte Gaiás, en Santiago. Sus edificios imitan ondulaciones del terreno.' },
+  { id: 'horreo', set: 'arquitectura', emoji: '🌽', name: 'Hórreo', fact: 'Los hórreos gallegos se elevan sobre pies rematados con losas planas («tornarratos») que impiden a los roedores subir al grano.' },
+  { id: 'lugo', set: 'arquitectura', emoji: '🧱', name: 'Muralla de Lugo', fact: 'Es una muralla romana del siglo III que conserva todo su perímetro, más de 2 km. Es Patrimonio de la Humanidad desde 2000.' },
+  { id: 'hercules', set: 'arquitectura', emoji: '🗼', name: 'Torre de Hércules', fact: 'En A Coruña. Es el único faro de época romana que sigue funcionando, y Patrimonio de la Humanidad desde 2009.' },
+  { id: 'sagrada', set: 'arquitectura', emoji: '🏰', name: 'Sagrada Família', fact: 'Las obras empezaron en 1882. Gaudí se hizo cargo un año después y trabajó en ella hasta su muerte, en 1926.' },
+  { id: 'alhambra', set: 'arquitectura', emoji: '🕌', name: 'Alhambra', fact: 'Es la ciudad palatina de la dinastía nazarí, en Granada. Sus muros están cubiertos de yeserías con inscripciones en árabe.' },
+  { id: 'segovia', set: 'arquitectura', emoji: '🌉', name: 'Acueducto de Segovia', fact: 'Es romano y está hecho con bloques de granito encajados sin argamasa.' },
+  { id: 'guggen', set: 'arquitectura', emoji: '🐟', name: 'Guggenheim Bilbao', fact: 'Es obra de Frank Gehry, se inauguró en 1997 y está revestido de placas de titanio.' },
+  { id: 'panteon', set: 'arquitectura', emoji: '🔘', name: 'Panteón de Roma', fact: 'Su cúpula sigue siendo la mayor del mundo hecha de hormigón sin armar. Arriba tiene un óculo abierto de unos 9 m.' },
+  { id: 'coliseo', set: 'arquitectura', emoji: '🏟️', name: 'Coliseo', fact: 'Este anfiteatro de Roma se inauguró en el año 80 d. C., bajo el emperador Tito.' },
+  { id: 'partenon', set: 'arquitectura', emoji: '🏛️', name: 'Partenón', fact: 'Es un templo dedicado a Atenea en la Acrópolis de Atenas, del siglo V a. C.' },
+  { id: 'piramide', set: 'arquitectura', emoji: '🔺', name: 'Gran Pirámide de Guiza', fact: 'Fue la construcción humana más alta durante más de 3800 años.' },
+  { id: 'santasofia', set: 'arquitectura', emoji: '🕍', name: 'Santa Sofía', fact: 'Se terminó en el año 537, bajo Justiniano. Su cúpula se apoya sobre una corona de ventanas que la hace parecer flotar.' },
+  { id: 'tajmahal', set: 'arquitectura', emoji: '🤍', name: 'Taj Mahal', fact: 'Es el mausoleo que el emperador mogol Shah Jahan mandó construir para su esposa, Mumtaz Mahal.' },
+  { id: 'eiffel', set: 'arquitectura', emoji: '🗼', name: 'Torre Eiffel', fact: 'Se construyó para la Exposición Universal de París de 1889.' },
+  { id: 'sidney', set: 'arquitectura', emoji: '🎶', name: 'Ópera de Sídney', fact: 'Es un proyecto del arquitecto danés Jørn Utzon y Patrimonio de la Humanidad desde 2007.' },
+  { id: 'fallingwater', set: 'arquitectura', emoji: '💧', name: 'Casa de la Cascada', fact: 'Frank Lloyd Wright la construyó en los años 30 sobre una cascada, en Pensilvania.' },
+  { id: 'eastgate', set: 'arquitectura', emoji: '🐜', name: 'Eastgate Centre', fact: 'Este edificio de Harare (Zimbabue), de Mick Pearce, se ventila imitando los termiteros: un ejemplo de biomimética.' },
   // ---- Navidad
   { id: 'pascua', set: 'navidad', emoji: '🌺', name: 'Flor de Pascua', fact: 'En Euphorbia pulcherrima lo rojo no son pétalos sino brácteas, hojas modificadas. Las flores son las estructuras amarillas pequeñas del centro (ciatios).' },
   { id: 'muerdago', set: 'navidad', emoji: '🌿', name: 'Muérdago', fact: 'Viscum album es hemiparásito: hace la fotosíntesis, pero toma agua y sales minerales del árbol huésped con haustorios.' },
@@ -65,6 +87,8 @@ export const CARDS = [
   { id: 'castana', set: 'magosto', emoji: '🌰', name: 'Castaño', fact: 'Las castañas de Castanea sativa maduran dentro de una cúpula espinosa, el erizo.' }
 ];
 export const cardOf = id => CARDS.find(c => c.id === id) || null;
+/** Colecciones de todo el año (sin temporada). */
+export const isPermanent = k => !!SETS[k] && !SETS[k].from && !SETS[k].carnaval;
 
 /** Martes de Carnaval = Pascua − 47 días (algoritmo de Meeus/Jones/Butcher para el calendario gregoriano). */
 function easter(y) {
@@ -101,10 +125,10 @@ export function draw(cards, iso, seed = Math.random()) {
   const seas = activeSets(iso);
   const pools = [];
   const missing = c => !cards.owned[c.id];
-  const seasonal = CARDS.filter(c => seas.includes(c.set));
+  const seasonal = CARDS.filter(c => seas.includes(c.set)), perm = CARDS.filter(c => isPermanent(c.set));
   if (seasonal.some(missing)) pools.push(seasonal.filter(missing));
-  if (CARDS.filter(c => c.set === 'base').some(missing)) pools.push(CARDS.filter(c => c.set === 'base' && missing(c)));
-  pools.push(seasonal.length ? seasonal : CARDS.filter(c => c.set === 'base')); // todo completo: repetido
+  if (perm.some(missing)) pools.push(perm.filter(missing));
+  pools.push(seasonal.length ? seasonal : perm); // todo completo: repetido
   // de temporada el 60 % de las veces si quedan de ambas
   const pool = pools.length > 2 && seed >= 0.6 ? pools[1] : pools[0];
   return pool[Math.floor((seed * 997) % 1 * pool.length)];

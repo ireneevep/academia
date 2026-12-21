@@ -66,7 +66,7 @@ test('cromos: uno por día completado y uno cada 5 h; temporada primero', () => 
   let got = C.award(s.cards, { iso: '2026-12-19', dayDone: true, totalMin: 0 }, () => 0.1);
   assert.equal(got.length, 1);
   assert.equal(C.cardOf(got[0].card.id).set, 'navidad');
-  assert.equal(C.draw(s.cards, '2026-12-19', 0.9).set, 'base', 'a veces también sale de la colección normal');
+  assert.ok(C.isPermanent(C.draw(s.cards, '2026-12-19', 0.9).set), 'a veces también sale de las colecciones de todo el año');
   assert.equal(S.awardCards(s, '2026-12-19', true).length, 0, 'el mismo día no repite');
   S.addTime(s, { date: '2026-12-19', min: 610 });
   assert.equal(S.awardCards(s, '2026-12-19', false).length, 2);
@@ -110,4 +110,33 @@ test('bloques: partir las tareas largas hace que la fase fija quepa en sus días
   const sp = mk(60);
   assert.ok(!sp.slip, 'en bloques sí');
   for (const [d, l] of sp.p.days) if (!sp.p.reserved.get(d)) assert.ok(l.reduce((a, k) => a + k.min, 0) <= sp.p.cap(d));
+});
+
+test('de madrugada: pregunta si sigue siendo ayer; a partir de las 6, día nuevo', () => {
+  const s = S.emptyState();
+  const at = (h, m = 0) => new Date(2026, 11, 21, h, m);
+  assert.deepEqual(S.studyDay(s, at(1, 30)), { iso: '2026-12-20', ask: true });
+  s.night = { date: '2026-12-21', keep: true };
+  assert.deepEqual(S.studyDay(s, at(2)), { iso: '2026-12-20', ask: false });
+  s.night = { date: '2026-12-21', keep: false };
+  assert.deepEqual(S.studyDay(s, at(2)), { iso: '2026-12-21', ask: false });
+  s.night = { date: '2026-12-21', keep: true };
+  assert.deepEqual(S.studyDay(s, at(6, 1)), { iso: '2026-12-21', ask: false });
+  s.night = null; s.settings.nightUntil = 0;
+  assert.deepEqual(S.studyDay(s, at(0, 30)), { iso: '2026-12-21', ask: false });
+  assert.equal(S.studyDay(s, new Date(2027, 0, 1, 1)).iso, '2027-01-01'); // con 0, sin preguntar
+  s.settings.nightUntil = 6;
+  assert.equal(S.studyDay(s, new Date(2027, 0, 1, 1)).iso, '2026-12-31'); // cambio de año
+  assert.equal(S.importText(S.exportText({ ...s, night: { date: '2026-12-21', keep: true } })).night.keep, true);
+});
+
+test('importancia: los temas clave se repasan antes y más en el repaso final', () => {
+  const { s, ts } = setup({ exercises: false, exam: '2027-01-20' }, 3);
+  for (const t of ts) { t.done = { lectura: '2026-12-10', esquema: '2026-12-11' }; t.log = [{ date: '2026-12-15', tech: 'recitar', res: 3 }, { date: '2026-12-18', tech: 'cuestionario', res: 3 }]; }
+  S.setTopic(s, ts[0].id, { imp: 3 }); S.setTopic(s, ts[2].id, { imp: 1 });
+  assert.equal(ts[0].imp, 3);
+  const p = E.buildPlan(s, T0), first = id => all(p).filter(k => k.tid === id && k.kind === 'sesion' && !k.window).map(k => k.day).sort((a, b) => a - b)[0];
+  assert.ok(first(ts[0].id) < first(ts[1].id) && first(ts[1].id) < first(ts[2].id));
+  const win = id => all(p).filter(k => k.tid === id && k.window).length;
+  assert.ok(win(ts[0].id) > win(ts[1].id) && win(ts[1].id) > win(ts[2].id));
 });

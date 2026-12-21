@@ -53,6 +53,12 @@ Cada sesión tiene un botón **«Copiar prompt para Claude»** que pide pregunta
 - Los días lejanos del calendario suponen que cada repaso te sale bien. Si no, el tema vuelve antes.
 - El plan solo es tan bueno como tus respuestas: «me lo sé» debería significar que lo has dicho o escrito sin mirar.
 
+## Novedades de la 5.3
+
+- **Para quien estudia de noche**: entre las 0:00 y las 6:00 (hora configurable en Ajustes → Organización), la app pregunta si sigues con el día anterior o empiezas el nuevo. Mientras no contestes, sigues en el de ayer; a partir de esa hora siempre es el día nuevo. En Hoy aparece un aviso 🌙 con un botón para empezar el día nuevo.
+- **Importancia de cada tema** (poca, normal o ⭐ clave). Un tema clave tiene intervalos ×0,7 y sale dos veces al día en el repaso final; uno de poca importancia tiene intervalos ×1,35 y sale un día sí y otro no.
+- **Cromos de arquitectura**: colección de todo el año con 20 cromos, de la fachada del Obradoiro y el Pórtico da Gloria a la Muralla de Lugo, el Panteón o el Eastgate Centre.
+
 ## Novedades de la 5.2.1
 
 - **Bloques automáticos**: las tareas de la fase fija más largas que el «bloque máximo» (Ajustes → Organización; 60 min por defecto) se parten en bloques iguales. Por ejemplo, una lectura de 1 h 30 pasa a 2 × 45 min. La app los reparte para que los días queden parejos: el segundo bloque puede ir el mismo día o al siguiente, pero nunca antes que el primero. Cada bloque se marca por separado y el paso queda hecho al completar todos. Los repasos y simulacros no se parten.

@@ -371,3 +371,5 @@ button.st{background:none;border:0;padding:4px 3px;font-size:17px;cursor:pointer
 .bigcard em.new{color:#fff;background:var(--acc);padding:3px 10px;border-radius:999px}
 @keyframes flip{from{opacity:0;transform:perspective(600px) rotateY(80deg) scale(.9)}}
 @media (prefers-reduced-motion:reduce){.bigcard,main.sl>*,main.sr>*{animation:none}}
+.bigcard.arq{background:linear-gradient(160deg,#fff,#f1ece3)}
+.night .btn{margin-top:8px}

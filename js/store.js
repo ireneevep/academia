@@ -13,10 +13,23 @@ const iso = v => (typeof v === 'string' && ISO.test(v) ? v : null);
 export function todayISO(now = new Date()) {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
+/**
+ * Día de estudio. De madrugada (antes de `settings.nightUntil`, las 6 por defecto) puede seguir siendo
+ * «ayer» si aún no te has acostado: lo decides tú (`state.night`). Pasada esa hora, siempre es el día nuevo.
+ * Devuelve { iso, ask }: ask = hay que preguntarte.
+ */
+export function studyDay(s, now = new Date()) {
+  const cal = todayISO(now), h = now.getHours(), until = s?.settings?.nightUntil ?? 6;
+  if (!until || h >= until) return { iso: cal, ask: false };
+  const y = todayISO(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12));
+  const n = s.night;
+  if (n?.date === cal) return { iso: n.keep ? y : cal, ask: false };
+  return { iso: y, ask: true };   // mientras no contestes, sigues en el día de ayer
+}
 export const uid = (p = '') => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const clampN = (v, lo, hi, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
 
-export const DEFAULT_SETTINGS = { maxSubjects: 3, factor: 1, block: E.DEFAULT_BLOCK, pomo: { work: 25, brk: 5 } };
+export const DEFAULT_SETTINGS = { maxSubjects: 3, factor: 1, block: E.DEFAULT_BLOCK, nightUntil: 6, pomo: { work: 25, brk: 5 } };
 
 export function emptyState() {
   return {
@@ -26,6 +39,7 @@ export function emptyState() {
     timer: null,   // { mode: 'crono'|'pomo', sid, ctx, startedAt, acc, running }
     feel: {},      // día → -1 (muy pesado) | 0 (bien) | 1 (me sobró)
     asked: null,   // último día en que se preguntó por la carga
+    night: null,   // { date: día del calendario, keep: true = de madrugada sigo con el día de ayer }
     cards: C.emptyCards() // cromos: { owned: {id: {n, date}}, days: {iso: true}, hours, last }
   };
 }
@@ -56,6 +70,7 @@ export function normTopic(t, i = 0) {
     log: Array.isArray(t.log) ? t.log.filter(e => e && iso(e.date) && [1, 2, 3].includes(Number(e.res))).map(e => ({ date: e.date, tech: E.TECHS[e.tech] ? e.tech : null, res: Number(e.res) })) : [],
     next: E.TECHS[t.next] ? t.next : null,
     ex: t.ex === false ? false : null,          // false = este tema no tiene ejercicios
+    imp: [1, 3].includes(Number(t.imp)) ? Number(t.imp) : 2, // importancia: 1 poca, 2 normal, 3 clave
     prog: normProg(t.prog),                     // bloques sueltos hechos de cada paso
     w: Math.min(4, Math.max(0.5, Math.round((Number(t.w) || 1) * 2) / 2)), // tamaño relativo (1 = normal)
     subs: Array.isArray(t.subs) ? t.subs.filter(x => x && x.name).slice(0, 30).map(x => {
@@ -107,12 +122,14 @@ export function migrate(data, today = todayISO()) {
       maxSubjects: clampN(st.maxSubjects, 0, 8, DEFAULT_SETTINGS.maxSubjects),
       factor: Math.min(1, Math.max(0.5, Number(st.factor) || 1)),
       block: st.block == null ? E.DEFAULT_BLOCK : clampN(st.block, 0, 240, E.DEFAULT_BLOCK),
+      nightUntil: st.nightUntil == null ? 6 : clampN(st.nightUntil, 0, 10, 6),
       pomo: { work: clampN(st.pomo?.work, 5, 90, 25), brk: clampN(st.pomo?.brk, 1, 30, 5) }
     };
     s.time = (data.time || []).filter(x => x && iso(x.date) && Number(x.min) > 0).map(x => ({ id: x.id || uid('m'), date: x.date, min: clampN(x.min, 1, 960, 1), sid: x.sid || null, what: String(x.what || '').slice(0, 80) }));
     s.timer = data.timer && Number(data.timer.startedAt) ? { mode: data.timer.mode === 'pomo' ? 'pomo' : 'crono', sid: data.timer.sid || null, ctx: data.timer.ctx || null, startedAt: Number(data.timer.startedAt), acc: Number(data.timer.acc) || 0, running: !!data.timer.running } : null;
     s.feel = {}; for (const [k, v] of Object.entries(data.feel || {})) if (ISO.test(k) && [-1, 0, 1].includes(Number(v))) s.feel[k] = Number(v);
     s.asked = iso(data.asked);
+    s.night = data.night && iso(data.night.date) ? { date: data.night.date, keep: !!data.night.keep } : null;
     s.week = Array.isArray(data.week) && data.week.length === 7 ? data.week.map(v => clampN(v, 0, 960, 420)) : s.week;
     s.days = {}; for (const [k, v] of Object.entries(data.days || {})) if (ISO.test(k)) s.days[k] = clampN(v, 0, 960, 0);
     s.subjects = (data.subjects || []).filter(x => x && x.id).map(x => normSubject(x, today));
@@ -221,7 +238,7 @@ export function undoPart(s, tid, k, date, subId) {
 }
 export function addSub(s, tid, name) { const t = topicOf(s, tid); if (!t || !name.trim()) return; t.subs.push({ id: uid('a'), name: name.trim().slice(0, 120), done: {} }); for (const k of E.FIXED) if (t.done[k] && !t.subs.every(x => x.done[k])) delete t.done[k]; }
 export function deleteSub(s, tid, id) { const t = topicOf(s, tid); if (!t) return; const was = { ...t.done }; t.subs = t.subs.filter(x => x.id !== id); if (!t.subs.length) Object.assign(t.done, was); else for (const k of E.FIXED) if (t.subs.every(x => x.done[k])) t.done[k] = t.subs.map(x => x.done[k]).sort().pop(); }
-export function setTopic(s, tid, patch) { const t = topicOf(s, tid); if (!t) return; const n = normTopic({ ...t, ...patch }, t.pos); Object.assign(t, { ex: n.ex, w: n.w }); }
+export function setTopic(s, tid, patch) { const t = topicOf(s, tid); if (!t) return; const n = normTopic({ ...t, ...patch }, t.pos); Object.assign(t, { ex: n.ex, w: n.w, imp: n.imp }); }
 /** Registra una sesión de la fase variable. */
 export function logSession(s, tid, tech, res, date) {
   const t = topicOf(s, tid); if (!t) return;
