@@ -63,6 +63,8 @@ export const fracOf = (u, k) => (u.done(k) ? 1 : Math.min(1, u.prog(k).reduce((a
     Se busca que los bloques sean iguales: 90 min con bloque de 60 → 2 × 45. */
 export const partsOf = (full, block) => (block > 0 ? Math.max(1, Math.ceil(full / block - 1e-9)) : 1);
 export const DEFAULT_BLOCK = 60;
+/** Parte del día reservada a los repasos que ya tocan mientras dura la fase fija. */
+export const REVIEW_SHARE = 1 / 3;
 /** Minutos de un paso hechos un día concreto (contando los bloques sueltos). */
 export function minDoneOn(full, u, k, iso) {
   const pr = u.prog(k), part = pr.filter(e => e.date === iso).reduce((a, e) => a + (Number(e.f) || 0), 0) * full;
@@ -145,7 +147,12 @@ export function buildPlan(st, todayIso) {
   const topicsOf = sid => (st.topics || []).filter(t => t.sid === sid).sort((a, b) => a.pos - b.pos);
   const E = new Map(subs.map(s => [s.id, s.exam ? toDay(s.exam) : null]));
   const examDays = new Set(subs.map(s => E.get(s.id)).filter(v => v != null && v >= T));
-  const cap = d => (examDays.has(d) ? 0 : Math.round(capOf(st, d) * factor));
+  // tareas concretas (un trabajo, un recado…): ocupan tiempo de su día; las que no hiciste pasan a hoy
+  const extraLoad = new Map();
+  for (const x of st.extras || []) { const d = x.done ? toDay(x.done) : Math.max(T, toDay(x.date)); extraLoad.set(d, (extraLoad.get(d) || 0) + x.min); }
+  const extra = d => extraLoad.get(d) || 0;
+  const gross = d => (examDays.has(d) ? 0 : Math.round(capOf(st, d) * factor));
+  const cap = d => Math.max(0, gross(d) - extra(d));
   const live = subs.filter(s => E.get(s.id) == null || E.get(s.id) > T);
   const upcoming = live.filter(s => E.get(s.id) != null).sort((a, b) => E.get(a.id) - E.get(b.id));
   const reserved = new Map();
@@ -156,11 +163,11 @@ export function buildPlan(st, todayIso) {
   const todayIsoStr = fromDay(T);
 
   // minutos de tareas ya hechas hoy (para no meter tareas nuevas al terminar las previstas)
-  let doneMin = 0;
+  let doneMin = 0, doneRev = 0;
   for (const s of subs) for (const t of topicsOf(s.id)) {
     const us = unitsOf(t);
     for (const k of FIXED) for (const u of us) doneMin += minDoneOn(fixedMin(s, t, k, us.length), u, k, todayIsoStr);
-    for (const e of t.log || []) if (e.date === todayIsoStr) doneMin += sessMin(s, t, e.tech);
+    for (const e of t.log || []) if (e.date === todayIsoStr) { const m = sessMin(s, t, e.tech); doneMin += m; doneRev += m; }
   }
   for (const m of st.mocks || []) if (m.date === todayIsoStr) { const s = subs.find(x => x.id === m.sid); if (s) doneMin += s.mins.simulacro; }
 
@@ -220,8 +227,10 @@ export function buildPlan(st, todayIso) {
     info.set(s.id, { E: e, W, blocks, fixedEnd });
     for (const t of ts) {
       const steps = topicSteps(s, t), us = unitsOf(t);
-      const all = steps.every(k => us.every(u => u.done(k)));
-      const lastDone = all ? Math.max(...steps.flatMap(k => us.map(u => toDay(u.done(k))))) : null;
+      // los repasos empiezan al acabar el esquema, sin esperar a los ejercicios
+      const theory = steps.filter(k => k !== 'ejercicios');
+      const all = theory.every(k => us.every(u => u.done(k)));
+      const lastDone = all ? Math.max(...theory.flatMap(k => us.map(u => toDay(u.done(k))))) : null;
       const lg = sortLog(t.log);
       const level = levelOf(lg);
       const last = lg.length ? toDay(lg[lg.length - 1].date) : null;
@@ -231,18 +240,24 @@ export function buildPlan(st, todayIso) {
 
   // ---------- planificador diario (se ejecuta dos veces: «lo justo» y luego equilibrado) ----------
   function run(budget, balance) {
-    const days = new Map(), load = new Map(), subjectsOn = new Map(), forcedOver = [], slipped = new Set();
+    const days = new Map(), load = new Map(), subjectsOn = new Map(), slipped = new Set();
     const push = k => { if (!days.has(k.day)) days.set(k.day, []); days.get(k.day).push(k); load.set(k.day, (load.get(k.day) || 0) + k.min); };
     const items = fixedStatic.map(x => ({ ...x, day: null }));
-    const byUnit = new Map(), byTopic = new Map();
-    for (const it of items) { if (!byUnit.has(it.uid)) byUnit.set(it.uid, []); byUnit.get(it.uid).push(it); byTopic.set(it.t.id, (byTopic.get(it.t.id) || new Set()).add(it.uid)); }
-    for (const l of byUnit.values()) l.forEach((it, i) => { it.prev = l[i - 1] || null; it.next = l[i + 1] || null; it.lastOfUnit = i === l.length - 1; });
+    // byTopic: partes con lectura o esquema pendiente; exLeft: bloques de ejercicios pendientes de cada tema
+    const byUnit = new Map(), byTopic = new Map(), exLeft = new Map();
+    for (const it of items) {
+      if (!byUnit.has(it.uid)) byUnit.set(it.uid, []);
+      byUnit.get(it.uid).push(it);
+      if (it.k === 'ejercicios') exLeft.set(it.t.id, (exLeft.get(it.t.id) || 0) + 1);
+      else byTopic.set(it.t.id, (byTopic.get(it.t.id) || new Set()).add(it.uid));
+    }
+    for (const l of byUnit.values()) l.forEach((it, i) => { it.prev = l[i - 1] || null; it.next = l[i + 1] || null; it.lastTheory = it.k !== 'ejercicios' && (!it.next || it.next.k === 'ejercicios'); });
     const unitsLeft = new Map([...byTopic].map(([k, v]) => [k, v.size])), entryMax = new Map();
     const act = topicInit.map(x => {
       const pending = byTopic.has(x.t.id);
       const base = x.last != null ? x.last + iv(x.s, x.level, x.t) : null;
       const due = pending ? null : base != null ? base : x.lastDone != null ? x.lastDone + 1 : T;
-      return { ...x, hist: x.hist.slice(), due, realDue: due, gap: x.last != null ? iv(x.s, x.level, x.t) : 0, base, override: x.t.next || null, lastDay: null };
+      return { ...x, hist: x.hist.slice(), due, realDue: due, gap: x.last != null ? iv(x.s, x.level, x.t) : 0, base, override: x.t.next || null, lastDay: null, exFrom: exLeft.has(x.t.id) ? Infinity : T };
     });
     const actBy = new Map(act.map(a => [a.t.id, a]));
     // un bloque puede ir el mismo día que el anterior del mismo paso; un paso nuevo, al día siguiente
@@ -256,7 +271,8 @@ export function buildPlan(st, todayIso) {
         it.day = d; subjects.add(it.s.id);
         if (d > it.deadline && !it.late) slipped.add(it.s.id);
         push({ day: d, sid: it.s.id, tid: it.t.id, sub: it.sub?.id || null, part: it.part, parts: it.parts, kind: it.k, tech: null, min: it.min, late: it.late || d > it.deadline || (why === 'due' && d > it.ideal && d === T), window: false });
-        if (it.lastOfUnit) {
+        if (it.k === 'ejercicios') { const n = exLeft.get(it.t.id) - 1, a = actBy.get(it.t.id); exLeft.set(it.t.id, n); if (a && n === 0) a.exFrom = d + 1; }
+        if (it.lastTheory) {
           const n = unitsLeft.get(it.t.id) - 1; unitsLeft.set(it.t.id, n); entryMax.set(it.t.id, Math.max(entryMax.get(it.t.id) ?? d, d));
           const a = actBy.get(it.t.id);
           if (a && n === 0) { a.due = Math.max(a.base ?? 0, entryMax.get(it.t.id) + 1); a.realDue = a.due; a.gap = 0; }
@@ -277,16 +293,13 @@ export function buildPlan(st, todayIso) {
         left -= takeFixed(it, why);
         for (let nx = it.next; nx && (nx.k === it.k || nx.chain) && nx.day == null && nx.ideal <= d && ok(nx.min); nx = nx.next) left -= takeFixed(nx, why);
       };
-      // 1) lo que no puede esperar (fin del bloque)
-      for (const it of items) if (ready(it, d) && it.deadline <= d && it.min <= hard()) left -= takeFixed(it, 'forced');
-      if (maxS && subjects.size > maxS) forcedOver.push(d);
-      // 2) lo que toca hoy o va con retraso
       const sameDay = new Map();
-      const takeSession = a => {
+      const takeSession = (a, room = null) => {
         const sd = sameDay.get(a.s.id) || new Set();
-        const tech = chooseTech(a.sx, a.hist, sd, a.override);
+        // hasta que no hagas sus ejercicios, los repasos del tema son solo de teoría
+        const tech = chooseTech(d >= a.exFrom ? a.sx : { ...a.sx, exercises: false }, a.hist, sd, a.override);
         const m = sessMin(a.s, a.t, tech);
-        if (!fits(m) || !canSub(a.s.id) || a.lastDay === d) return false;
+        if (!(room == null ? fits(m) : m <= room && m <= hard()) || !canSub(a.s.id) || a.lastDay === d) return false;
         left -= m; sd.add(tech); sameDay.set(a.s.id, sd); subjects.add(a.s.id);
         push({ day: d, sid: a.s.id, tid: a.t.id, kind: 'sesion', tech, min: m, late: d === T && a.realDue != null && a.realDue < T, window: false });
         a.hist.push(tech); a.override = null; a.lastDay = d;
@@ -294,6 +307,19 @@ export function buildPlan(st, todayIso) {
         return true;
       };
       const valid = a => a.due != null && (a.W == null || d < a.W) && (a.E == null || d < a.E);
+      // 1) hueco para repasos: hasta un tercio del día va a los que ya tocan, aunque queden esquemas o ejercicios
+      //    por hacer; si no, los primeros temas se olvidarían mientras terminas los demás
+      let room = c * REVIEW_SHARE - (d === T ? doneRev : 0);
+      const wait = act.filter(a => valid(a) && a.due <= d).sort((x, y) => (y.fail && y.lastDay == null ? 1 : 0) - (x.fail && x.lastDay == null ? 1 : 0) || x.level - y.level || x.due - y.due || (x.E ?? 1e9) - (y.E ?? 1e9) || x.t.pos - y.t.pos);
+      // los repasos no ocupan todos los huecos de asignatura si hay fase fija esperando
+      const fixedDue = maxS && items.some(it => ready(it, d) && it.ideal <= d);
+      for (const a of wait) {
+        if (fixedDue && !subjects.has(a.s.id) && subjects.size >= maxS - 1) continue;
+        const before = left; if (takeSession(a, room)) room -= before - left;
+      }
+      // 2) lo que no puede esperar (fin del bloque)
+      for (const it of items) if (ready(it, d) && it.deadline <= d && it.min <= hard() && canSub(it.s.id)) left -= takeFixed(it, 'forced');
+      // 3) lo que toca hoy o va con retraso
       const due = [
         ...items.filter(it => ready(it, d) && it.ideal <= d).map(it => ({ f: it, late: 1000 + d - it.ideal, E: E.get(it.s.id), pos: it.t.pos + (it.sub ? 0.001 : 0), o: 0 })), // la fase fija va primero
         ...act.filter(a => valid(a) && a.due <= d).map(a => ({ a, late: d - a.due, E: a.E, pos: a.t.pos, o: 1, fail: a.fail && a.lastDay == null }))
@@ -302,7 +328,7 @@ export function buildPlan(st, todayIso) {
         if (x.f) { if (x.f.day == null && x.f.min <= hard() && canSub(x.f.s.id)) takeChain(x.f, 'due', m => m <= hard()); }
         else takeSession(x.a);
       }
-      // 3) si sobra tiempo respecto al objetivo, adelantar un poco
+      // 4) si sobra tiempo respecto al objetivo, adelantar un poco
       if (balance && left > 0) {
         const early = [
           ...items.filter(it => ready(it, d) && it.ideal > d).map(it => ({ f: it, at: it.ideal, pos: it.t.pos })),
@@ -316,7 +342,7 @@ export function buildPlan(st, todayIso) {
       }
       if (subjects.size) subjectsOn.set(d, subjects.size);
     }
-    return { days, load, act, forcedOver, slipped, push };
+    return { days, load, act, slipped, push };
   }
 
   const p1 = run(cap, false);
@@ -328,7 +354,6 @@ export function buildPlan(st, todayIso) {
   };
   const p2 = run(target, true);
   const { days, load, act, push } = p2;
-  if (p2.forcedOver.length) warnings.push({ type: 'max-asig', days: p2.forcedOver });
   for (const sid of p2.slipped) warnings.push({ type: 'bloque-largo', sid });
 
   const actBy = new Map(act.map(a => [a.t.id, a]));
@@ -339,7 +364,7 @@ export function buildPlan(st, todayIso) {
     if (!wd.length) { if (s.reviewDays > 0 && W >= T) warnings.push({ type: 'sin-repaso', sid: s.id, day: W }); continue; }
     const ts = topicsOf(s.id).map(t => {
       const a = actBy.get(t.id);
-      return { t, sx: hasEx(s, t) ? s : { ...s, exercises: false }, level: a?.level ?? levelOf(t.log), hist: a ? a.hist.slice() : sortLog(t.log).map(x => x.tech).filter(Boolean), override: t.next || null };
+      return { t, sx: hasEx(s, t) && !(a && a.exFrom === Infinity) ? s : { ...s, exercises: false }, level: a?.level ?? levelOf(t.log), hist: a ? a.hist.slice() : sortLog(t.log).map(x => x.tech).filter(Boolean), override: t.next || null };
     }).sort((x, y) => x.level - y.level || impOf(y.t) - impOf(x.t) || x.t.pos - y.t.pos);
     const firstTech = s.format?.test && !s.format?.desarrollo ? 'cuestionario' : 'examen';
     const mock = s.past && !(st.mocks || []).some(m => m.sid === s.id && toDay(m.date) >= W - 7);
@@ -354,7 +379,7 @@ export function buildPlan(st, todayIso) {
       const round = r > 0 ? [...base, ...base.filter(x => (hi && x.level < weakLevel(s)) || impOf(x.t) === 3)] : base;
       for (const x of round) {
         if (d === T && (x.t.log || []).some(l => l.date === fromDay(T))) continue;
-        const tech = chooseTech(x.sx, x.hist, sd, x.override, practiceDay && hasEx(s, x.t) ? 'practica' : 'teoria');
+        const tech = chooseTech(x.sx, x.hist, sd, x.override, practiceDay && x.sx.exercises ? 'practica' : 'teoria');
         const m = sessMin(s, x.t, tech);
         if (m > left) continue;
         left -= m; sd.add(tech); x.hist.push(tech); x.override = null;
@@ -367,7 +392,7 @@ export function buildPlan(st, todayIso) {
   const KO = { simulacro: 0, lectura: 1, esquema: 2, ejercicios: 3, sesion: 4 };
   for (const l of days.values()) l.sort((a, b) => KO[a.kind] - KO[b.kind] || (a.tech || '').localeCompare(b.tech || ''));
   for (const s of subs) if (!info.has(s.id)) info.set(s.id, { E: E.get(s.id), W: null, blocks: [], fixedEnd: null, over: true });
-  return { T, horizon, days, load, cap, reserved, info, warnings, factor, maxS };
+  return { T, horizon, days, load, cap, gross, extra, reserved, info, warnings, factor, maxS };
 }
 
 /** Agrupa las tareas de un día: misma asignatura + mismo tipo + misma técnica. */
@@ -493,18 +518,18 @@ export function recommend(st, s, todayIso) {
   const week = st.week || DEFAULT_WEEK, avg = week.reduce((a, b) => a + b, 0) / 7 * factor;
   const others = (st.subjects || []).filter(x => x.id !== s.id && x.exam && toDay(x.exam) > T).length;
   const share = Math.max(30, avg / Math.max(1, Math.min(st.settings?.maxSubjects || 3, others + 1)));
-  const fixed = {}; let fixedDays = 0;
+  const fixed = {}; let fixedDays = 0, exDays = 0;
   for (const ks of stagesOf(s)) {
     const k = ks.length > 1 ? 'tema' : ks[0];
     // solo lo que queda por hacer (los subapartados cuentan por separado)
     const total = ks.reduce((sum, kk) => sum + ts.filter(t => topicSteps(s, t).includes(kk)).reduce((a, t) => { const us = unitsOf(t); return a + us.filter(u => !u.done(kk)).length * fixedMin(s, t, kk, us.length); }, 0), 0);
     if (!total) { fixed[k] = k === 'tema' ? temaDays(s) : s.fixed?.[k] || 1; continue; }
     fixed[k] = Math.min(30, Math.max(1, Math.ceil(total / (share * 0.85))));
-    fixedDays += fixed[k];
+    if (k === 'ejercicios') exDays = fixed[k]; else fixedDays += fixed[k];
   }
   const R = reviewsFor(g), rd = reviewDaysFor(g);
   let varDays = 1; for (let i = 1; i < R; i++) varDays += iv(s, i);
-  const need = Math.ceil((fixedDays + varDays) * 1.15) + rd; // +15 % por días libres e imprevistos
+  const need = Math.ceil((fixedDays + Math.max(varDays, exDays)) * 1.15) + rd; // +15 % por días libres e imprevistos
   const start = E - need, late = start < T;
   let fit = R;
   if (late) { const avail = E - rd - T - Math.ceil(fixedDays * 1.15); fit = 0; let acc = 1; while (fit < R && acc <= avail) { fit++; acc += iv(s, fit); } }

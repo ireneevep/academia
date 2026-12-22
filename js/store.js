@@ -39,6 +39,7 @@ export function emptyState() {
     timer: null,   // { mode: 'crono'|'pomo', sid, ctx, startedAt, acc, running }
     feel: {},      // día → -1 (muy pesado) | 0 (bien) | 1 (me sobró)
     asked: null,   // último día en que se preguntó por la carga
+    extras: [],    // { id, title, date, min, sid, done }: tareas concretas de un día (un trabajo, un recado…)
     night: null,   // { date: día del calendario, keep: true = de madrugada sigo con el día de ayer }
     cards: C.emptyCards() // cromos: { owned: {id: {n, date}}, days: {iso: true}, hours, last }
   };
@@ -59,6 +60,7 @@ export function normSubject(x, today = todayISO()) {
     format: Object.fromEntries(Object.keys(E.FORMATS).filter(k => x.format?.[k]).map(k => [k, true]))
   };
 }
+const normExtra = x => ({ id: x.id || uid('e'), title: String(x.title || '').trim().slice(0, 120) || 'Tarea', date: x.date, min: clampN(x.min, 5, 960, 60), sid: x.sid || null, done: iso(x.done) });
 /** Bloques sueltos hechos de cada paso: { lectura: [{ date, f }] } (f = fracción del paso). */
 function normProg(p) {
   const out = {};
@@ -138,6 +140,7 @@ export function migrate(data, today = todayISO()) {
     const ids = new Set(s.subjects.map(x => x.id));
     s.topics = (data.topics || []).filter(t => t && ids.has(t.sid)).map(normTopic);
     s.mocks = (data.mocks || []).filter(m => m && ids.has(m.sid) && iso(m.date)).map(m => ({ sid: m.sid, date: m.date, grade: Number.isFinite(Number(m.grade)) && m.grade !== null ? Number(m.grade) : null }));
+    s.extras = (data.extras || []).filter(x => x && iso(x.date)).map(x => normExtra(ids.has(x.sid) ? x : { ...x, sid: null }));
     s.cards = C.normCards(data.cards);
     // al estrenar los cromos solo cuentan las horas a partir de ahora (nada de 20 cromos de golpe)
     if (!data.cards) s.cards.hours = Math.floor(s.time.reduce((a, x) => a + x.min, 0) / 300);
@@ -185,7 +188,20 @@ export function deleteSubject(s, id) {
   s.subjects = s.subjects.filter(x => x.id !== id);
   s.topics = s.topics.filter(t => t.sid !== id);
   s.mocks = s.mocks.filter(m => m.sid !== id);
+  for (const x of s.extras) if (x.sid === id) x.sid = null;
 }
+/* tareas concretas de un día: le quitan ese tiempo al estudio y el plan se recoloca */
+export const extraOf = (s, id) => s.extras.find(x => x.id === id) || null;
+/** Crea la tarea o, si `x.id` ya existe, la cambia. */
+export function saveExtra(s, x) {
+  const n = normExtra(x), i = s.extras.findIndex(v => v.id === n.id);
+  if (i >= 0) s.extras[i] = n; else s.extras.push(n);
+  return n;
+}
+export function deleteExtra(s, id) { s.extras = s.extras.filter(x => x.id !== id); }
+export function setExtraDone(s, id, date) { const x = extraOf(s, id); if (x) x.done = date; }
+/** Tareas pendientes de un día. Las atrasadas cuentan para hoy. */
+export const extrasOn = (s, date, today) => s.extras.filter(x => !x.done && (x.date < today ? today : x.date) === date);
 export function addTopics(s, sid, names) {
   const start = topicsOf(s, sid).reduce((m, t) => Math.max(m, t.pos + 1), 0);
   const made = names.map((n, i) => normTopic({ sid, name: typeof n === 'string' ? n : n.name, subs: typeof n === 'string' ? [] : (n.subs || []).map(x => ({ name: x })), pos: start + i }, start + i));

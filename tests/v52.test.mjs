@@ -99,7 +99,7 @@ test('bloques: una lectura de 1 h 30 se parte en 2 × 45 y se puede hacer por pa
 
 test('bloques: partir las tareas largas hace que la fase fija quepa en sus días', () => {
   const mk = block => {
-    const s = S.emptyState(); s.week = Array(7).fill(300); s.settings.block = block;
+    const s = S.emptyState(); s.week = Array(7).fill(390); s.settings.block = block;
     const a = S.addSubject(s, { name: 'BV', exam: '2027-01-20', exercises: true }, T0); S.addTopics(s, a.id, Array.from({ length: 6 }, (_, i) => 'A' + i));
     S.updateSubject(s, a.id, { mins: { lectura: 90, esquema: 120, ejercicios: 90 } }, T0);
     const b = S.addSubject(s, { name: 'GEN', exam: '2027-01-25' }, T0); S.addTopics(s, b.id, Array.from({ length: 5 }, (_, i) => 'B' + i));

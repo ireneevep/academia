@@ -13,7 +13,7 @@ Cada asignatura pasa por tres fases.
    - Ningún tema pasa al paso siguiente sin haber hecho el anterior.
    - Solo cuentan los días en que estudias: si marcas uno libre, el bloque se alarga un día.
    - Si te retrasas, lo pendiente se recoloca.
-2. **Fase variable**. Al día siguiente de terminar la fase fija de un tema, el tema entra en rotación con sesiones de recuperación activa: recitar en voz alta, cuestionario, preguntas de examen o flashcards (las que actives).
+2. **Fase variable**. Al día siguiente de terminar el esquema de un tema (aunque queden esquemas de otros o sus ejercicios), el tema entra en rotación con sesiones de recuperación activa: recitar en voz alta, cuestionario, preguntas de examen o flashcards (las que actives).
    - En las asignaturas con ejercicios, cada sesión de teoría se alterna con una de **repasar ejercicios** o de **ejercicios nuevos**.
    - La técnica rota y nunca se repite dos veces seguidas en el mismo tema. Si puede, agrupa temas con la misma técnica el mismo día.
    - Puedes cambiar la técnica al hacer la tarea o elegirla para el próximo repaso de un tema.
@@ -52,6 +52,11 @@ Cada sesión tiene un botón **«Copiar prompt para Claude»** que pide pregunta
 - Los intervalos concretos, la rotación de técnicas y la alternancia teoría/ejercicios son una **heurística**, no un modelo validado. Que variar de técnica sea mejor por sí mismo no está demostrado: aquí se hace sobre todo para no aburrirse y para parecerse al examen.
 - Los días lejanos del calendario suponen que cada repaso te sale bien. Si no, el tema vuelve antes.
 - El plan solo es tan bueno como tus respuestas: «me lo sé» debería significar que lo has dicho o escrito sin mirar.
+
+## Novedades de la 5.5
+
+- **Tareas imprevistas**: un trabajo o un recado con su duración y su día (en Hoy, en cualquier otro día, en el calendario o desde **+**). Ese tiempo se descuenta del estudio y el plan se recoloca; si no la haces, pasa al día siguiente.
+- **Repasos desde el primer esquema**: cada tema empieza a repasarse al día siguiente de su esquema, aunque sigas con los demás. Hasta un tercio de cada día se reserva para los repasos que ya tocan. Son solo de teoría hasta que hagas los ejercicios del tema.
 
 ## Novedades de la 5.4
 

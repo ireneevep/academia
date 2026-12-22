@@ -4,7 +4,7 @@ import * as E from './engine.js';
 import * as S from './store.js';
 import * as C from './cards.js';
 
-const VERSION = '5.4.0';
+const VERSION = '5.5.0';
 let state, today, plan;
 const ui = { view: 'hoy', sid: null, stack: [], sheet: null, calMonth: null, calDay: null, calMode: 'plan', heatYear: null, animate: false, lastPhase: null, hday: null, reveal: null };
 
@@ -75,7 +75,7 @@ async function commit(msg) {
 /** Cromos: uno por terminar lo que tocaba hoy y otro por cada 5 h estudiadas. */
 function checkCards() {
   if (!state.subjects.length) return [];
-  const left = (plan.days.get(plan.T) || []).length, done = doneToday().length;
+  const left = (plan.days.get(plan.T) || []).length + extrasDay(plan.T).length, done = doneToday().length;
   const got = S.awardCards(state, today, !left && done > 0);
   if (got.length) { ui.reveal = [...(ui.reveal || []), ...got]; if (!ui.sheet) showReveal(); else toast('🃏 ¡Cromo nuevo! Te lo enseño al cerrar'); }
   return got;
@@ -120,8 +120,35 @@ function doneToday(day = today) {
     for (const e of t.log) if (e.date === day) out.push({ sid: t.sid, tid: t.id, kind: 'sesion', min: E.sessMin(s, t, e.tech), label: `${E.TECHS[e.tech]?.emoji || '🔁'} ${E.TECHS[e.tech]?.name || 'Repaso'}`, res: e.res });
   }
   for (const m of state.mocks) if (m.date === day) out.push({ sid: m.sid, tid: null, kind: 'simulacro', min: subj(m.sid).mins.simulacro, label: '🎯 Simulacro', grade: m.grade });
+  for (const x of state.extras) if (x.done === day) out.push({ sid: x.sid, tid: null, xid: x.id, kind: 'extra', min: x.min, label: `📌 ${x.title}` });
   return out;
 }
+function doneRow(d) {
+  const sm = d.tid ? (d.sub ? `${shortName(tName(d.tid))} · ${d.sub}` : tName(d.tid)) : d.sid ? subj(d.sid).name : 'Tarea';
+  return `<button class="row" ${d.xid ? `data-act="extra-open" data-id="${d.xid}"` : `data-act="topic" data-id="${d.tid || ''}"${d.tid ? '' : ' disabled'}`}>${dot(d.sid ? subj(d.sid).color : '#9aa0ae')}<span class="tl"><b>${esc(d.label)}</b><small>${esc(sm)}${d.grade != null ? ` · ${String(d.grade).replace('.', ',')}` : ''}</small></span><span class="res">${d.res ? E.RESULTS[d.res].emoji : '✓'}</span></button>`;
+}
+/* ---- tareas concretas de un día (un trabajo imprevisto, un recado…) ---- */
+const extrasDay = d => S.extrasOn(state, E.fromDay(d), today);
+function extrasCard(d) {
+  const l = extrasDay(d), iso = E.fromDay(d);
+  const add = `<button class="btn tint small" data-act="extra-new" data-d="${iso}">＋ Tarea imprevista</button>`;
+  if (!l.length) return `<div class="row-btns xadd">${add}</div>`;
+  return `<section class="card sgroup"><h3 class="sgh">📌 Tareas del día <small>${fmtMin(l.reduce((a, x) => a + x.min, 0))}</small></h3><div class="list in">${l.map(x => `<div class="row"><button class="xt" data-act="extra-open" data-id="${x.id}"><b>${esc(x.title)}</b><small>${x.sid ? `${dot(subj(x.sid).color)} ${esc(subj(x.sid).name)} · ` : ''}${fmtMin(x.min)}${x.date < today ? ` · <span class="bad">de ${esc(rel(x.date) === 'ayer' ? 'ayer' : `el ${dshort(x.date)}`)}</span>` : ''}</small></button>${d === plan.T ? `<button class="btn small" data-act="extra-done" data-id="${x.id}">Hecho</button>` : ''}</div>`).join('')}</div><div class="row-btns">${add}</div></section>`;
+}
+function newExtra(date) { ui.sheet = { kind: 'extra', id: null, title: '', min: 120, date: date && date >= today ? date : today, sid: null, done: null }; renderSheet(); }
+function extraSheet() {
+  const x = ui.sheet, tm = E.fromDay(E.toDay(today) + 1);
+  return `<h2>📌 ${x.id ? 'Tarea' : 'Nueva tarea'}</h2><p class="sub">Un trabajo, una práctica, un recado… Le quita ese tiempo al estudio del día y el plan se recoloca.</p>
+    <label class="field"><span>Qué es</span><input class="inp" data-sheet="xtitle" value="${esc(x.title)}" placeholder="Terminar el informe de prácticas" autocomplete="off"></label>
+    <div class="arow"><span><b>Cuánto te lleva</b><small>aprox.</small></span><div class="stepper"><button data-act="x-min" data-v="-15" aria-label="Menos">−</button><b>${fmtMin(x.min)}</b><button data-act="x-min" data-v="15" aria-label="Más">+</button></div></div>
+    ${x.done ? `<p class="ok">✓ Hecha el ${dshort(x.done)}</p>` : `<label class="arow"><span><b>Qué día</b></span><input type="date" class="inp date" data-sheet="xdate" min="${today}" value="${x.date}"></label>
+    <div class="chips"><button class="chip${x.date === today ? ' on' : ''}" data-act="x-date" data-d="${today}">Hoy</button><button class="chip${x.date === tm ? ' on' : ''}" data-act="x-date" data-d="${tm}">Mañana</button></div>`}
+    <p class="lbl">Asignatura <small>opcional</small></p><div class="chips">${state.subjects.map(v => `<button class="chip${v.id === x.sid ? ' on' : ''}" data-act="x-sid" data-id="${v.id}">${dot(v.color)} ${esc(v.name)}</button>`).join('')}</div>
+    <div class="actions">${x.done ? '<button class="btn sec" data-act="extra-undo">No está hecha</button>' : '<button class="btn sec" data-act="close">Cancelar</button>'}<button class="btn" data-act="extra-save">Guardar</button>${x.id ? '<button class="btn ghost danger wide" data-act="extra-del">Eliminar tarea</button>' : ''}</div>`;
+}
+/** Guarda en la hoja lo escrito antes de volver a pintarla. */
+function syncExtra() { const x = ui.sheet; x.title = sheetVal('xtitle')?.value ?? x.title; const d = sheetVal('xdate')?.value; if (d) x.date = d < today ? today : d; }
+const studyLoad = iso => (plan.days.get(E.toDay(iso)) || []).reduce((a, k) => a + k.min, 0);
 function groupRow(g, day) {
   const s = subj(g.sid);
   const names = g.tasks.map(k => (k.tid ? unitName(k.tid, k.sub, k.part, k.parts) : 'Examen de otro año'));
@@ -141,10 +168,11 @@ function strip(sel) {
   let h = '';
   for (let d = sel - 3; d <= sel + 3; d++) {
     const iso = E.fromDay(d), ex = exams.get(d), l = d >= T ? plan.days.get(d) || [] : [];
-    const sids = d >= T ? [...new Set(l.map(k => k.sid))] : [...new Set(doneToday(iso).map(k => k.sid))];
-    const v = d < T ? mins.get(iso) || 0 : d === T ? Math.max(mins.get(iso) || 0, l.reduce((a, k) => a + k.min, 0)) : l.reduce((a, k) => a + k.min, 0);
+    const sids = d >= T ? [...new Set(l.map(k => k.sid))] : [...new Set(doneToday(iso).map(k => k.sid).filter(Boolean))];
+    const pl = l.reduce((a, k) => a + k.min, 0) + (d >= T ? extrasDay(d).reduce((a, x) => a + x.min, 0) : 0);
+    const v = d < T ? mins.get(iso) || 0 : d === T ? Math.max(mins.get(iso) || 0, pl) : pl;
     const cls = ['sd', d === T && 'today', d === sel && 'sel', d < T && 'past', ex && 'exam'].filter(Boolean).join(' ');
-    h += `<button class="${cls}" data-act="h-day" data-d="${d}"${ex ? ` style="--c:${esc(ex.color)}"` : ''}><small>${DSHORT[E.weekday(d)]}</small><b>${P(iso)[2]}</b><span class="dots">${ex ? '📝' : sids.slice(0, 3).map(id => dot(subj(id).color)).join('')}</span><em>${ex ? 'examen' : v ? `${String(Math.round(v / 6) / 10).replace('.', ',')} h` : plan.cap(d) === 0 && d >= T ? 'libre' : ''}</em></button>`;
+    h += `<button class="${cls}" data-act="h-day" data-d="${d}"${ex ? ` style="--c:${esc(ex.color)}"` : ''}><small>${DSHORT[E.weekday(d)]}</small><b>${P(iso)[2]}</b><span class="dots">${ex ? '📝' : sids.slice(0, 3).map(id => dot(subj(id).color)).join('')}</span><em>${ex ? 'examen' : v ? `${String(Math.round(v / 6) / 10).replace('.', ',')} h` : plan.gross(d) === 0 && d >= T ? 'libre' : ''}</em></button>`;
   }
   return `<nav class="strip" aria-label="Semana">${h}</nav>`;
 }
@@ -156,7 +184,8 @@ function viewHoy() {
     <p>Pon la fecha del examen y sus temas. Decide en cuántos días quieres leerlo todo y en cuántos hacer los esquemas (la <b>fase fija</b>); a partir de ahí la app te dice cada día qué repasar y con qué técnica (la <b>fase variable</b>).</p>
     <button class="btn" data-act="subj-new">Añadir asignatura</button></section>`;
   const tasks = plan.days.get(T) || [], groups = E.groupTasks(tasks), done = doneToday();
-  const cap = plan.cap(T), planned = tasks.reduce((a, k) => a + k.min, 0), doneMin = done.reduce((a, k) => a + k.min, 0);
+  const xs = extrasDay(T), xmin = xs.reduce((a, x) => a + x.min, 0);
+  const cap = plan.cap(T), gross = plan.gross(T), planned = tasks.reduce((a, k) => a + k.min, 0) + xmin, doneMin = done.reduce((a, k) => a + k.min, 0);
   const total = planned + doneMin;
   const exams = state.subjects.filter(s => s.exam && s.exam >= today).sort((a, b) => (a.exam < b.exam ? -1 : 1));
   let html = head;
@@ -165,21 +194,24 @@ function viewHoy() {
   const r = plan.reserved.get(T);
   if (r) html += `<div class="banner" style="--c:${esc(subj(r).color)}"><b>Día de repaso de ${esc(subj(r).name)}</b><span>Hoy solo esta asignatura: todos sus temas, empezando por los que llevas peor.</span></div>`;
   const studied = S.minutesByDay(state, Date.now(), today).get(today) || 0;
-  if (total || studied) html += `<section class="card sum">${total ? `<div class="sumrow"><span>Tareas hechas: <b>${fmtMin(doneMin)}</b> de ${fmtMin(total)}</span><small>${!cap ? 'día libre' : state.settings.factor < 1 ? `ritmo ${Math.round(state.settings.factor * 100)} %` : `tienes ${fmtMin(cap)}`}</small></div><div class="bar"><i style="width:${Math.min(100, Math.round(doneMin / total * 100))}%"></i></div>` : ''}
+  if (total || studied) html += `<section class="card sum">${total ? `<div class="sumrow"><span>Tareas hechas: <b>${fmtMin(doneMin)}</b> de ${fmtMin(total)}</span><small>${!gross ? 'día libre' : state.settings.factor < 1 ? `ritmo ${Math.round(state.settings.factor * 100)} %` : `tienes ${fmtMin(gross)}`}</small></div><div class="bar"><i style="width:${Math.min(100, Math.round(doneMin / total * 100))}%"></i></div>` : ''}
     <div class="sumrow studied"><span>⏱ Hoy llevas <b id="studied">${fmtMin(studied)}</b> estudiadas</span>${state.timer ? '' : '<button class="btn tint small" data-act="log-new" data-mode="timer">Cronómetro</button>'}</div></section>`;
   const streak = S.heavyStreak(state, today);
   if (streak >= 2) html += `<div class="note calm">💛 Llevas ${streak} días diciendo que la carga es muy pesada. He bajado tu ritmo al ${Math.round(state.settings.factor * 100)} % de tus horas. Si lo necesitas, tómate un día libre: el plan se reajusta solo. <button class="btn small tint" data-act="day-off" data-d="${E.fromDay(T + 1)}">Mañana, día libre</button></div>`;
+  if (xs.length) html += extrasCard(T);
+  if (xmin && xmin > gross) html += `<div class="note calm">📌 Tus tareas de hoy ocupan más que tus horas (${fmtMin(xmin)} de ${fmtMin(gross)}). El estudio pasa a los próximos días; si puedes, mueve alguna tarea.</div>`;
   if (groups.length) html += bySubject(groups, T);
-  else {
-    const free = cap === 0;
+  else if (!xs.length) {
+    const free = gross === 0;
     html += `<section class="card empty"><span class="big">${free ? '🌿' : done.length ? '🎉' : '☕'}</span><b>${free ? 'Hoy es día libre' : done.length ? '¡Hecho por hoy!' : 'Hoy no toca nada'}</b><p>${free ? 'Lo has marcado sin estudio. El plan ya lo tiene en cuenta.' : done.length ? 'Has terminado lo previsto. Descansar también es parte del plan.' : 'Tus temas están recientes: repasarlos hoy aportaría poco. Si quieres, adelanta algo de abajo.'}</p></section>`;
   }
+  if (!xs.length) html += extrasCard(T);
   const over = plan.warnings.filter(w => w.type === 'sobrecarga' && w.day <= T + 7);
   if (over.length) html += `<div class="note warn">⚠️ ${over.length === 1 ? 'Un día' : `${over.length} días`} de esta semana tiene${over.length === 1 ? '' : 'n'} más tareas que tiempo (${over.map(w => `${dshort(E.fromDay(w.day))}: ${fmtMin(w.load)} de ${fmtMin(w.cap)}`).join(', ')}). Lo de la fase fija no se mueve solo: dale más días al bloque o más horas a esos días.</div>`;
   const slip = plan.warnings.filter(w => w.type === 'bloque-largo').map(w => subj(w.sid).name);
   if (slip.length) html += `<div class="note warn">⚠️ La fase fija de ${esc(slip.join(', '))} no cabe en sus días con tus horas${plan.maxS ? ` y el máximo de ${plan.maxS} asignaturas al día` : ''}: se alarga un poco. Puedes darle más días al bloque o subir el máximo en Ajustes.</div>`;
-  if (done.length) html += `<h2 class="sh">Hecho hoy</h2><section class="card list">${done.map(d => `<button class="row" data-act="topic" data-id="${d.tid || ''}"${d.tid ? '' : ' disabled'}>${dot(subj(d.sid).color)}<span class="tl"><b>${esc(d.label)}</b><small>${d.tid ? esc(tName(d.tid)) : esc(subj(d.sid).name)}${d.grade != null ? ` · ${String(d.grade).replace('.', ',')}` : ''}</small></span><span class="res">${d.res ? E.RESULTS[d.res].emoji : '✓'}</span></button>`).join('')}</section>`;
-  if (!groups.length && cap > 0) {
+  if (done.length) html += `<h2 class="sh">Hecho hoy</h2><section class="card list">${done.map(doneRow).join('')}</section>`;
+  if (!groups.length && !xs.length && cap > 0) {
     let nd = null; for (let d = T + 1; d <= plan.horizon; d++) if ((plan.days.get(d) || []).length) { nd = d; break; }
     if (nd != null) html += `<h2 class="sh">Adelantar <small>${rel(E.fromDay(nd))}</small></h2>` + bySubject(E.groupTasks(plan.days.get(nd)).slice(0, 4), nd);
   }
@@ -200,13 +232,15 @@ function viewOtherDay(d) {
   if (d < T) {
     const done = doneToday(iso), studied = S.minutesByDay(state).get(iso) || 0;
     html += `<section class="card sum"><div class="sumrow studied"><span>⏱ Estudiaste <b>${fmtMin(studied)}</b></span>${state.cards.days[iso] ? '<small>🃏 día completado</small>' : ''}</div></section>`;
-    html += done.length ? `<h2 class="sh">Lo que hiciste</h2><section class="card list">${done.map(x => `<button class="row" data-act="topic" data-id="${x.tid || ''}"${x.tid ? '' : ' disabled'}>${dot(subj(x.sid).color)}<span class="tl"><b>${esc(x.label)}</b><small>${x.tid ? esc(x.sub ? `${shortName(tName(x.tid))} · ${x.sub}` : tName(x.tid)) : esc(subj(x.sid).name)}</small></span><span class="res">${x.res ? E.RESULTS[x.res].emoji : '✓'}</span></button>`).join('')}</section>` : '<section class="card empty"><span class="big">🌿</span><p>No registraste tareas ese día.</p></section>';
+    html += done.length ? `<h2 class="sh">Lo que hiciste</h2><section class="card list">${done.map(doneRow).join('')}</section>` : '<section class="card empty"><span class="big">🌿</span><p>No registraste tareas ese día.</p></section>';
   } else {
-    const l = plan.days.get(d) || [], cap = plan.cap(d), load = l.reduce((a, k) => a + k.min, 0), r = plan.reserved.get(d);
+    const xs = extrasDay(d), l = plan.days.get(d) || [], cap = plan.gross(d), load = l.reduce((a, k) => a + k.min, 0) + xs.reduce((a, x) => a + x.min, 0), r = plan.reserved.get(d);
     if (r && !ex) html += `<div class="banner" style="--c:${esc(subj(r).color)}"><b>Día de repaso de ${esc(subj(r).name)}</b><span>Solo esta asignatura.</span></div>`;
     if (!ex) html += `<section class="card sum"><div class="sumrow"><span>Previsto: <b>${fmtMin(load)}</b>${cap ? ` de ${fmtMin(cap)}` : ''}</span><small>${cap ? '' : 'día libre'}</small></div>${cap ? `<div class="bar ghost"><i style="width:${Math.min(100, Math.round(load / cap * 100))}%"></i></div>` : ''}</section>`;
+    if (xs.length) html += extrasCard(d);
     if (l.length) html += bySubject(E.groupTasks(l), d);
-    else if (!ex) html += `<section class="card empty"><span class="big">${cap ? '☕' : '🌿'}</span><p>${cap ? 'Nada previsto (por ahora).' : 'Día libre.'}</p></section>`;
+    else if (!ex && !xs.length) html += `<section class="card empty"><span class="big">${cap ? '☕' : '🌿'}</span><p>${cap ? 'Nada previsto (por ahora).' : 'Día libre.'}</p></section>`;
+    if (!xs.length) html += extrasCard(d);
     html += `<p class="hint">Supone que los repasos de antes te salen bien; si no, el plan se reajusta solo. Puedes adelantar cualquier tarea tocándola.</p>`;
   }
   html += `<button class="btn tint wide addbtn" data-act="h-day" data-d="${T}">Volver a hoy</button>`;
@@ -297,11 +331,11 @@ function viewCal() {
   let cells = '';
   for (let i = 0; i < E.weekday(first); i++) cells += '<span></span>';
   for (let i = 0; i < dim; i++) {
-    const d = first + i, l = plan.days.get(d) || [], cap = plan.cap(d), ex = exams.get(d), r = plan.reserved.get(d);
+    const d = first + i, l = plan.days.get(d) || [], cap = plan.gross(d), ex = exams.get(d), r = plan.reserved.get(d);
     const sids = [...new Set(l.map(k => k.sid))];
     const cls = ['cd', d === T && 'today', d === sd && 'sel', d < T && 'past', cap === 0 && !ex && 'off', ex && 'exam', r && 'resv'].filter(Boolean).join(' ');
     const c = ex ? ex.color : r ? subj(r).color : '';
-    cells += `<button class="${cls}" data-act="cal-day" data-d="${E.fromDay(d)}"${c ? ` style="--c:${esc(c)}"` : ''}><b>${i + 1}</b>${ex ? '<em>examen</em>' : `<span class="dots">${sids.slice(0, 4).map(id => dot(subj(id).color)).join('')}</span>`}</button>`;
+    cells += `<button class="${cls}" data-act="cal-day" data-d="${E.fromDay(d)}"${c ? ` style="--c:${esc(c)}"` : ''}><b>${i + 1}</b>${ex ? '<em>examen</em>' : `<span class="dots">${sids.slice(0, 4).map(id => dot(subj(id).color)).join('')}${d >= T && extrasDay(d).length ? dot('#9aa0ae') : ''}</span>`}</button>`;
   }
   const prevM = new Date(Date.UTC(y, mo - 2, 1)).toISOString().slice(0, 7), nextM = new Date(Date.UTC(y, mo, 1)).toISOString().slice(0, 7);
   const seg = `<div class="seg big"><button aria-pressed="${ui.calMode === 'plan'}" data-act="cal-mode" data-k="plan">📅 Plan</button><button aria-pressed="${ui.calMode === 'horas'}" data-act="cal-mode" data-k="horas">🟩 Horas</button></div>`;
@@ -310,7 +344,7 @@ function viewCal() {
     <section class="card cal"><div class="calh"><button class="icon-btn" data-act="cal-m" data-m="${prevM}" aria-label="Mes anterior"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button><b>${cap1(MONTHS[mo - 1])} ${y}</b><button class="icon-btn" data-act="cal-m" data-m="${nextM}" aria-label="Mes siguiente">${chev}</button></div>
     <div class="wk">${DSHORT.map(d => `<span>${d}</span>`).join('')}</div><div class="grid">${cells}</div></section>`;
   // detalle del día elegido
-  const cap = plan.cap(sd), custom = state.days[sel] != null, ex = exams.get(sd);
+  const cap = E.capOf(state, sd), custom = state.days[sel] != null, ex = exams.get(sd);
   const l = plan.days.get(sd) || [], load = l.reduce((a, k) => a + k.min, 0);
   html += `<h2 class="sh">${cap1(dlong(sel))}${sd === T ? ' <small>hoy</small>' : ''}</h2>`;
   if (ex) html += `<div class="banner" style="--c:${esc(ex.color)}"><b>📝 Examen de ${esc(ex.name)}</b></div>`;
@@ -318,13 +352,17 @@ function viewCal() {
   if (sd >= T && !ex) html += `<section class="card avail"><div class="arow"><span><b>Tiempo para estudiar</b><small>${custom ? 'solo este día' : `como todos los ${DAYS[E.weekday(sd)]}`}</small></span>
       <div class="stepper"><button data-act="day-step" data-d="${sel}" data-v="-30" aria-label="Menos">−</button><b>${cap ? fmtMin(cap) : 'Libre'}</b><button data-act="day-step" data-d="${sel}" data-v="30" aria-label="Más">+</button></div></div>
       <div class="chips"><button class="chip${cap === 0 ? ' on' : ''}" data-act="day-off" data-d="${sel}">🌿 Día libre</button><button class="chip" data-act="day-half" data-d="${sel}">½ Medio día</button>${custom ? `<button class="chip" data-act="day-reset" data-d="${sel}">↺ Como siempre</button>` : ''}</div>
-      ${load ? `<p class="hint">Plan: ${fmtMin(load)}${load > cap + 15 ? ' · <span class="bad">más de lo que tienes</span>' : ''}</p>` : ''}</section>`;
+      ${load ? `<p class="hint">Plan: ${fmtMin(load)}${load > plan.cap(sd) + 15 ? ' · <span class="bad">más de lo que tienes</span>' : ''}</p>` : ''}</section>`;
   if (sd < T) {
     const past = [];
     for (const t of state.topics) { for (const k of E.FIXED) if (t.done[k] === sel) past.push(`${E.FIXED_INFO[k].emoji} ${E.FIXED_INFO[k].name} · ${esc(t.name)}`); for (const e of t.log) if (e.date === sel) past.push(`${E.TECHS[e.tech]?.emoji || '🔁'} ${E.TECHS[e.tech]?.name || 'Repaso'} · ${esc(t.name)} ${E.RESULTS[e.res].emoji}`); }
+    for (const x of state.extras) if (x.done === sel) past.push(`📌 ${esc(x.title)}`);
     html += past.length ? `<section class="card list">${past.map(p => `<div class="row"><span class="tl">${p}</span></div>`).join('')}</section>` : '<p class="hint">Nada registrado ese día.</p>';
-  } else if (l.length) html += bySubject(E.groupTasks(l), sd);
-  else if (!ex) html += `<p class="hint">${cap ? 'Nada previsto.' : 'Día libre.'}</p>`;
+  } else {
+    html += extrasCard(sd);
+    if (l.length) html += bySubject(E.groupTasks(l), sd);
+    else if (!ex && !extrasDay(sd).length) html += `<p class="hint">${cap ? 'Nada previsto.' : 'Día libre.'}</p>`;
+  }
   html += `<p class="hint">Los días lejanos suponen que cada repaso te sale bien; si no, ese tema vuelve antes y el plan se reajusta solo.</p>`;
   return html;
 }
@@ -359,7 +397,9 @@ function viewSubject() {
   // resumen del plan
   const lines = [];
   for (const b of inf.blocks || []) lines.push(`<li><span>${E.FIXED_INFO[b.k].emoji} ${E.FIXED_INFO[b.k].name}</span><b>${range(b.from, b.to)}</b></li>`);
-  if (inf.blocks?.length) { const a = inf.fixedEnd + 1, z = inf.W != null ? inf.W - 1 : null; if (z == null || z >= a) lines.push(`<li><span>🔁 Fase variable</span><b>${z == null ? `desde ${dshort(E.fromDay(a))}` : range(a, z)}</b></li>`); }
+  // los repasos empiezan al acabar el esquema de cada tema, así que se solapan con la fase fija
+  const ses = [...ts.flatMap(t => t.log.map(e => E.toDay(e.date))), ...[...plan.days].filter(([, l]) => l.some(k => k.sid === s.id && k.kind === 'sesion' && !k.window)).map(([d]) => d)];
+  if (ses.length) { const a = Math.min(...ses), z = inf.W != null ? inf.W - 1 : null; if (z == null || z >= a) lines.push(`<li><span>🔁 Repasos espaciados</span><b>${z == null ? `desde ${dshort(E.fromDay(a))}` : range(a, z)}</b></li>`); }
   if (inf.W != null && s.reviewDays) lines.push(`<li><span>🎯 Días de repaso</span><b>${range(inf.W, inf.E - 1)}</b></li>`);
   if (s.exam) lines.push(`<li><span>📝 Examen</span><b>${dshort(s.exam)}</b></li>`);
   if (!inf.over && ts.length) html += `<section class="card"><p class="ct">Tu plan</p><ul class="tline">${lines.join('')}</ul>${plan.warnings.some(w => w.type === 'fija-tarde' && w.sid === s.id) ? '<p class="note warn">⚠️ La fase fija acaba dentro de los días de repaso o después. Dale menos días a los bloques o empieza antes.</p>' : ''}</section>`;
@@ -388,7 +428,7 @@ function viewSubject() {
     ${sw('past', s.past, 'Tengo exámenes de otros años', s.id, 'Te pondré un simulacro el primer día de repaso')}</section>`;
   html += recCard(s);
   // técnicas
-  html += `<h2 class="sh">Fase variable</h2><section class="card form"><p class="ct">Técnicas para repasar</p><p class="hint first">La app las va rotando tema a tema (y siempre puedes cambiarla al hacer la tarea).${s.exercises ? ' Como tiene ejercicios, alterna cada sesión de teoría con 🔁 repasar ejercicios o 🧮 ejercicios nuevos.' : ''}</p>
+  html += `<h2 class="sh">Fase variable</h2><section class="card form"><p class="ct">Técnicas para repasar</p><p class="hint first">La app las va rotando tema a tema (y siempre puedes cambiarla al hacer la tarea).${s.exercises ? ' Como tiene ejercicios, cuando hayas hecho los de un tema alterna cada sesión de teoría con 🔁 repasar ejercicios o 🧮 ejercicios nuevos.' : ''}</p>
     <div class="chips">${E.THEORY.map(k => `<button class="chip${s.techs.includes(k) ? ' on' : ''}" data-act="s-tech" data-sid="${s.id}" data-k="${k}">${E.TECHS[k].emoji} ${E.TECHS[k].name}</button>`).join('')}</div></section>`;
   // temas
   html += `<h2 class="sh">Temas <small>${ts.length}</small></h2>`;
@@ -478,7 +518,7 @@ function addTopicsSheet() {
 function renderSheet() {
   const k = ui.sheet?.kind;
   const html = k === 'group' ? groupSheet() : k === 'topic' ? topicSheet() : k === 'subj-new' ? newSubjectSheet() : k === 'subj-edit' ? editSubjectSheet() : k === 'topics-add' ? addTopicsSheet()
-    : k === 'night' ? nightSheet() : k === 'log' ? logSheet() : k === 'timer' ? timerSheet() : k === 'feel' ? feelSheet() : k === 'reveal' ? revealSheet() : k === 'cardinfo' ? cardSheet() : '';
+    : k === 'extra' ? extraSheet() : k === 'night' ? nightSheet() : k === 'log' ? logSheet() : k === 'timer' ? timerSheet() : k === 'feel' ? feelSheet() : k === 'reveal' ? revealSheet() : k === 'cardinfo' ? cardSheet() : '';
   openSheet(html);
 }
 let sheetKind = null, sheetTimer = null;
@@ -583,7 +623,7 @@ function logSheet() {
   const ts = s ? S.topicsOf(state, s.id) : [];
   const timer = x.mode === 'timer';
   let h = `<h2>${x.fromTimer ? 'Guardar la sesión' : 'Registrar una sesión'}</h2><p class="sub">${x.fromTimer ? 'Dime qué has hecho y lo apunto en tu plan y en tus horas.' : 'Algo que no estaba en el plan o que ya has hecho por tu cuenta: el plan se reajusta con ello.'}</p>`;
-  if (!x.fromTimer) h += `<div class="seg big"><button aria-pressed="${timer}" data-act="lg-mode" data-k="timer">⏱ Empezar ahora</button><button aria-pressed="${!timer}" data-act="lg-mode" data-k="done">✅ Ya lo hice</button></div>`;
+  if (!x.fromTimer) h += `<div class="seg big"><button aria-pressed="${timer}" data-act="lg-mode" data-k="timer">⏱ Empezar</button><button aria-pressed="${!timer}" data-act="lg-mode" data-k="done">✅ Ya lo hice</button><button aria-pressed="false" data-act="extra-new">📌 Tarea</button></div>`;
   h += `<p class="lbl">Asignatura</p><div class="chips">${state.subjects.map(v => `<button class="chip${v.id === x.sid ? ' on' : ''}" data-act="lg-sid" data-id="${v.id}">${dot(v.color)} ${esc(v.name)}</button>`).join('')}</div>`;
   h += `<p class="lbl">${timer ? 'Qué vas a hacer' : 'Qué hiciste'}</p><div class="chips">${whats.map(([k, e, n]) => `<button class="chip${k === x.what ? ' on' : ''}" data-act="lg-what" data-k="${k}">${e} ${n}</button>`).join('')}</div>`;
   if (x.what === 'sesion') h += `<p class="lbl">Técnica</p><div class="chips">${techs.map(k => `<button class="chip${k === x.tech ? ' on' : ''}" data-act="lg-tech" data-k="${k}">${E.TECHS[k].emoji} ${E.TECHS[k].name}</button>`).join('')}</div>`;
@@ -749,7 +789,7 @@ function viewSettings() {
       <p class="hint">En el mapa de horas solo cuentan los minutos de concentración, no los descansos.</p></section>
     <h2 class="sh">Cómo decide el plan</h2><section class="card prose">
       <p><b>Fase fija.</b> Lectura de todos los temas en los días que digas, luego los esquemas y, si hay, los ejercicios. Un tema no pasa al siguiente paso hasta haber hecho el anterior. Si te retrasas, lo pendiente se recoloca en los días que quedan del bloque.</p>
-      <p><b>Fase variable.</b> Desde el día siguiente a terminar la fase fija de un tema, ese tema vuelve con sesiones de recuperación activa. La técnica rota (nunca la misma dos veces seguidas) y, si puede, agrupa temas con la misma técnica. Con «me lo sé» el siguiente repaso se aleja (1, 2, 4, 7, 12, 20 días…); con «a medias» se acerca; con «no me lo sé», vuelve mañana.</p>
+      <p><b>Fase variable.</b> Desde el día siguiente a terminar el esquema de un tema, ese tema vuelve con sesiones de recuperación activa, aunque sigas con los esquemas o ejercicios de otros. Hasta un tercio de cada día se reserva para esos repasos. Los de ejercicios empiezan cuando hayas hecho los de ese tema. La técnica rota (nunca la misma dos veces seguidas) y, si puede, agrupa temas con la misma técnica. Con «me lo sé» el siguiente repaso se aleja (1, 2, 4, 7, 12, 20 días…); con «a medias» se acerca; con «no me lo sé», vuelve mañana.</p>
       <p><b>Nota objetivo y tipo de examen.</b> Con un 10 los intervalos se acortan (×0,7) y los temas flojos salen dos veces al día en el repaso final; con un 7, se alargan (×1,15). El tipo de examen inclina la elección de técnica (test → cuestionarios, desarrollo → preguntas de examen…).</p>
       <p><b>Días de repaso.</b> Antes de cada examen, solo esa asignatura: cada día pasan todos los temas, primero los flojos, hasta llenar tus horas. Si tienes exámenes de otros años, el primer día hay simulacro.</p>
       <p class="mut">Lo que tiene buena evidencia es practicar recordando en vez de releer y repartir los repasos en el tiempo (Roediger y Karpicke 2006; Cepeda et al. 2006; Dunlosky et al. 2013). Los intervalos concretos y la rotación de técnicas son una heurística mía, no algo validado. Y el plan depende de tu sinceridad al responder.</p></section>
@@ -863,12 +903,26 @@ function onClick(e) {
     case 't-del': if (!confirm('¿Eliminar este tema y su historial?')) return; S.deleteTopic(state, id); closeSheet(); return commit('Tema eliminado');
     case 'cal-m': ui.calMonth = el.dataset.m; render(); if (el.dataset.top) scrollTo({ top: 0, behavior: 'smooth' }); return;
     case 'cal-day': ui.calDay = el.dataset.d; render(); document.querySelector('.cal + .sh')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return;
-    case 'day-step': { const d = el.dataset.d; S.setDay(state, d, Math.max(0, plan.cap(E.toDay(d)) + Number(el.dataset.v))); return commit(); }
+    case 'day-step': { const d = el.dataset.d; S.setDay(state, d, Math.max(0, E.capOf(state, E.toDay(d)) + Number(el.dataset.v))); return commit(); }
     case 'day-off': S.setDay(state, el.dataset.d, 0); return commit('Día libre: el plan se reajusta');
     case 'day-half': { const d = el.dataset.d, base = state.week[E.weekday(E.toDay(d))] || 420; S.setDay(state, d, Math.round(base / 60) * 30); return commit(); }
     case 'day-reset': S.setDay(state, el.dataset.d, null); return commit();
     case 'w-step': S.setWeek(state, Number(el.dataset.i), state.week[Number(el.dataset.i)] + Number(el.dataset.v)); return commit();
     case 'log-new': if (state.timer) { ui.sheet = { kind: 'timer' }; return renderSheet(); } return newLog(el.dataset.mode ? { mode: el.dataset.mode } : {});
+    case 'extra-new': return newExtra(el.dataset.d || (ui.view === 'calendario' ? ui.calDay : ui.view === 'hoy' && ui.hday != null ? E.fromDay(ui.hday) : null));
+    case 'extra-open': { const x = S.extraOf(state, id); if (!x) return; ui.sheet = { kind: 'extra', ...x, date: x.done || x.date >= today ? x.date : today }; return renderSheet(); }
+    case 'x-min': syncExtra(); ui.sheet.min = Math.max(15, Math.min(960, ui.sheet.min + Number(el.dataset.v))); return renderSheet();
+    case 'x-date': syncExtra(); ui.sheet.date = el.dataset.d; return renderSheet();
+    case 'x-sid': syncExtra(); ui.sheet.sid = ui.sheet.sid === id ? null : id; return renderSheet();
+    case 'extra-save': {
+      syncExtra(); const x = ui.sheet;
+      if (!x.title.trim()) { sheetVal('xtitle')?.focus(); return toast('Ponle un nombre'); }
+      const before = studyLoad(x.date); S.saveExtra(state, x); plan = E.buildPlan(state, today); const after = studyLoad(x.date);
+      closeSheet(); return commit(!x.done && after < before ? `Plan reajustado: ${rel(x.date)}, el estudio pasa de ${fmtMin(before)} a ${fmtMin(after)}` : 'Guardada: cabe sin mover nada');
+    }
+    case 'extra-done': S.setExtraDone(state, id, today); return commit('Tarea hecha ✓');
+    case 'extra-undo': S.setExtraDone(state, ui.sheet.id, null); closeSheet(); return commit('Deshecho');
+    case 'extra-del': if (!confirm('¿Eliminar esta tarea?')) return; S.deleteExtra(state, ui.sheet.id); closeSheet(); return commit('Tarea eliminada: el plan recupera ese tiempo');
     case 'lg-mode': ui.sheet.mode = el.dataset.k; return renderSheet();
     case 'lg-tmode': ui.sheet.tmode = el.dataset.k; return renderSheet();
     case 'lg-sid': if (ui.sheet.sid !== id) Object.assign(ui.sheet, { sid: id, tids: [], res: {}, tech: null, min: ui.sheet.fromTimer ? ui.sheet.min : null }); return renderSheet();

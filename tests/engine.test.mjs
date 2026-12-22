@@ -49,8 +49,11 @@ test('con ejercicios: van tras los esquemas y la fase variable alterna teoría y
   for (const t of ts) {
     const ses = all(p).filter(k => k.tid === t.id && k.kind === 'sesion' && !k.window).sort((a, b) => a.day - b.day);
     assert.ok(ses.length >= 2);
-    assert.ok(ses[0].day > ex.find(k => k.tid === t.id).day, 'la fase variable empieza después de su fase fija');
-    for (let i = 1; i < ses.length; i++) assert.notEqual(E.catOf(ses[i].tech), E.catOf(ses[i - 1].tech), 'alterna teoría y ejercicios');
+    const esq = Math.max(...all(p).filter(k => k.tid === t.id && k.kind === 'esquema').map(k => k.day)), exEnd = Math.max(...ex.filter(k => k.tid === t.id).map(k => k.day));
+    assert.equal(ses[0].day, esq + 1, 'primer repaso al día siguiente del esquema');
+    assert.ok(ses.filter(k => k.day <= exEnd).every(k => E.catOf(k.tech) === 'teoria'), 'antes de hacer sus ejercicios, solo teoría');
+    const post = ses.filter(k => k.day > exEnd);
+    for (let i = 1; i < post.length; i++) assert.notEqual(E.catOf(post[i].tech), E.catOf(post[i - 1].tech), 'después alterna teoría y ejercicios');
   }
 });
 
@@ -148,7 +151,7 @@ test('varias asignaturas: como mucho N al día, carga pareja y nunca más que tu
   const p = E.buildPlan(s, TODAY);
   for (const [d, l] of p.days) {
     assert.ok(l.reduce((a, k) => a + k.min, 0) <= p.cap(d), `${E.fromDay(d)} dentro de tus horas`);
-    if (!p.warnings.some(w => w.type === 'max-asig' && w.days.includes(d))) assert.ok(new Set(l.map(k => k.sid)).size <= 2, `${E.fromDay(d)}: como mucho 2 asignaturas`);
+    assert.ok(new Set(l.map(k => k.sid)).size <= 2, `${E.fromDay(d)}: como mucho 2 asignaturas`);
   }
 });
 

@@ -373,3 +373,5 @@ button.st{background:none;border:0;padding:4px 3px;font-size:17px;cursor:pointer
 @media (prefers-reduced-motion:reduce){.bigcard,main.sl>*,main.sr>*{animation:none}}
 .bigcard.arq{background:linear-gradient(160deg,#fff,#f1ece3)}
 .night .btn{margin-top:8px}
+.xt{flex:1;min-width:0;text-align:left;display:flex;flex-direction:column;gap:2px}.xt b{font-weight:650;overflow-wrap:anywhere}.xt small{color:var(--mut)}
+.xadd{margin-top:14px}.sgh small{font-weight:500;color:var(--mut);margin-left:auto}
