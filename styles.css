@@ -375,3 +375,5 @@ button.st{background:none;border:0;padding:4px 3px;font-size:17px;cursor:pointer
 .night .btn{margin-top:8px}
 .xt{flex:1;min-width:0;text-align:left;display:flex;flex-direction:column;gap:2px}.xt b{font-weight:650;overflow-wrap:anywhere}.xt small{color:var(--mut)}
 .xadd{margin-top:14px}.sgh small{font-weight:500;color:var(--mut);margin-left:auto}
+.vt{color:var(--mut);line-height:1.35}.vt b{color:inherit;font-weight:650}
+.vbar{display:flex;gap:6px;margin:4px 6px 12px}.vbar i{flex:1;height:8px;border-radius:9px;background:rgba(120,120,128,.18)}.vbar i.on{background:#34c759}

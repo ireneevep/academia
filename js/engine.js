@@ -10,8 +10,10 @@
    3. DÍAS DE REPASO antes de cada examen: solo esa asignatura; cada tema pasa al menos
       una vez (los flojos, dos) y, si tienes exámenes de otros años, un simulacro.
 
-   Los intervalos (LADDER) y las reglas de rotación son una heurística mía, no un modelo
-   validado: lo que sí tiene respaldo es practicar recordando y espaciar las repeticiones. */
+   Vueltas: una primera sesión (acertar cada idea 3 veces sin mirar) y unas 3 más espaciadas
+   (Rawson y Dunlosky 2011). El hueco entre ellas depende de lo que falte para el examen
+   (Cepeda et al. 2008). El ajuste por nota e importancia, el reparto exacto y la rotación
+   de técnicas son una heurística mía, no un modelo validado. */
 
 export const DAY = 864e5;
 export const toDay = iso => Math.round(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / DAY);
@@ -76,7 +78,9 @@ const r5 = m => Math.max(5, Math.round(m / 5) * 5);
 /** Minutos de un paso fijo para un tema (o una de sus partes). */
 export const fixedMin = (s, t, k, parts = 1) => r5(minOf(s, k) * sizeOf(t) / parts);
 /** Minutos de una sesión de repaso de un tema (los temas largos llevan más, sin pasar de 3 h). */
-export const sessMin = (s, t, tech) => Math.min(180, r5(minOf(s, 'sesion', tech) * sizeOf(t)));
+export const sessMin = (s, t, tech, first = false) => Math.min(180, r5(minOf(s, 'sesion', tech) * sizeOf(t) * (first && catOf(tech) === 'teoria' ? FIRST_MUL : 1)));
+/** La primera vuelta lleva más: cada idea se acierta 3 veces, no una. */
+export const FIRST_MUL = 1.5;
 
 /* ---- tipo de examen y nota objetivo ---- */
 export const FORMATS = { test: { name: 'Tipo test', emoji: '☑️', pref: ['cuestionario'] }, cortas: { name: 'Preguntas cortas', emoji: '✏️', pref: ['flashcards', 'recitar'] },
@@ -89,6 +93,34 @@ export const targetMul = s => { const g = Number(s.target) || 9; return g >= 10 
 export const IMPORTANCE = { 1: { name: 'Poca', emoji: '', mul: 1.35 }, 2: { name: 'Normal', emoji: '', mul: 1 }, 3: { name: 'Clave', emoji: '⭐', mul: 0.7 } };
 export const impOf = t => (IMPORTANCE[t?.imp] ? Number(t.imp) : 2);
 export const iv = (s, level, t = null) => Math.max(1, Math.round(LADDER[Math.min(level, LADDER.length - 1)] * targetMul(s) * IMPORTANCE[impOf(t)].mul));
+/** Vueltas que se buscan por tema: la primera sesión + 3 repasos; una más con un 10 o si el tema es clave, una menos con un 7 o si importa poco. */
+export const reviewsFor = g => (g >= 10 ? 5 : g >= 8 ? 4 : 3);
+export const vueltasOf = (s, t) => Math.max(2, reviewsFor(Number(s.target) || 9) + impOf(t) - 2);
+/** Vueltas hechas: días distintos en que recordaste bien el tema (dos veces el mismo día cuentan como una). */
+export const vueltasDone = (log, before = null) => new Set((log || []).filter(e => e.res >= 3 && (before == null || e.date < before)).map(e => e.date)).size;
+/** Margen del hueco entre vueltas, como parte de los días que faltan para el examen: 20-40 % si falta
+    una semana, 5-10 % si falta un año (Cepeda et al. 2008); en medio, interpolación logarítmica mía. */
+export function gapRange(daysLeft) {
+  const k = Math.min(1, Math.max(0, Math.log(Math.max(1, daysLeft) / 7) / Math.log(365 / 7)));
+  return [daysLeft * (0.2 - 0.15 * k), daysLeft * (0.4 - 0.3 * k)];
+}
+/** Días hasta la siguiente vuelta tras una sesión el día `day` (null: ya no hace falta hasta el repaso final).
+    `ok` = vueltas ya hechas, `E` = examen, `W` = primer día de repaso final. Sin examen se usa LADDER. */
+export function nextGap(s, t, { day, ok, res = 3, E = null, W = null }) {
+  if (res <= 1) return 1;
+  let full;
+  if (E == null) full = iv(s, ok, t);
+  else {
+    const A = (W ?? E) - day, left = vueltasOf(s, t) - ok;
+    if (left <= 0) full = A > 21 ? Math.round(A / 2) : null; // si aún queda mucho, un repaso de mantenimiento
+    else { // huecos crecientes que reparten las vueltas que faltan hasta el repaso final
+      const w = i => 1 + 0.5 * i; let sum = 0; for (let i = 0; i <= left; i++) sum += w(ok + i - 1 < 0 ? 0 : ok + i - 1);
+      const [lo, hi] = gapRange(E - day);
+      full = Math.max(1, Math.round(Math.min(hi, Math.max(lo, A * w(Math.max(0, ok - 1)) / sum))));
+    }
+  }
+  return res === 2 ? Math.min(3, Math.max(1, Math.round((full ?? 6) / 2))) : full;
+}
 /** Nivel por debajo del cual un tema cuenta como «flojo» (más exigente cuanto más alta la nota objetivo). */
 export const weakLevel = s => ((Number(s.target) || 9) >= 9 ? 2 : 1);
 export const catOf = tech => TECHS[tech]?.cat || 'teoria';
@@ -167,7 +199,7 @@ export function buildPlan(st, todayIso) {
   for (const s of subs) for (const t of topicsOf(s.id)) {
     const us = unitsOf(t);
     for (const k of FIXED) for (const u of us) doneMin += minDoneOn(fixedMin(s, t, k, us.length), u, k, todayIsoStr);
-    for (const e of t.log || []) if (e.date === todayIsoStr) { const m = sessMin(s, t, e.tech); doneMin += m; doneRev += m; }
+    for (const e of t.log || []) if (e.date === todayIsoStr) { const m = sessMin(s, t, e.tech, !vueltasDone(t.log, e.date)); doneMin += m; doneRev += m; }
   }
   for (const m of st.mocks || []) if (m.date === todayIsoStr) { const s = subs.find(x => x.id === m.sid); if (s) doneMin += s.mins.simulacro; }
 
@@ -233,8 +265,9 @@ export function buildPlan(st, todayIso) {
       const lastDone = all ? Math.max(...theory.flatMap(k => us.map(u => toDay(u.done(k))))) : null;
       const lg = sortLog(t.log);
       const level = levelOf(lg);
-      const last = lg.length ? toDay(lg[lg.length - 1].date) : null;
-      topicInit.push({ s, sx: hasEx(s, t) ? s : { ...s, exercises: false }, t, E: e, W, level, last, lastDone, fail: lg.length ? lg[lg.length - 1].res === 1 : false, hist: lg.map(x => x.tech).filter(Boolean) });
+      const last = lg.length ? toDay(lg[lg.length - 1].date) : null, ok = vueltasDone(lg);
+      const gap0 = last != null ? nextGap(s, t, { day: last, ok, res: lg[lg.length - 1].res, E: e, W }) : null;
+      topicInit.push({ s, sx: hasEx(s, t) ? s : { ...s, exercises: false }, t, E: e, W, level, ok, gap0, last, lastDone, fail: lg.length ? lg[lg.length - 1].res === 1 : false, hist: lg.map(x => x.tech).filter(Boolean) });
     }
   }
 
@@ -255,9 +288,9 @@ export function buildPlan(st, todayIso) {
     const unitsLeft = new Map([...byTopic].map(([k, v]) => [k, v.size])), entryMax = new Map();
     const act = topicInit.map(x => {
       const pending = byTopic.has(x.t.id);
-      const base = x.last != null ? x.last + iv(x.s, x.level, x.t) : null;
-      const due = pending ? null : base != null ? base : x.lastDone != null ? x.lastDone + 1 : T;
-      return { ...x, hist: x.hist.slice(), due, realDue: due, gap: x.last != null ? iv(x.s, x.level, x.t) : 0, base, override: x.t.next || null, lastDay: null, exFrom: exLeft.has(x.t.id) ? Infinity : T };
+      const base = x.gap0 != null ? x.last + x.gap0 : null, enough = x.last != null && x.gap0 == null;
+      const due = pending || enough ? null : base != null ? base : x.lastDone != null ? x.lastDone + 1 : T;
+      return { ...x, hist: x.hist.slice(), due, realDue: due, gap: x.gap0 || 0, base, enough, override: x.t.next || null, lastDay: null, exFrom: exLeft.has(x.t.id) ? Infinity : T };
     });
     const actBy = new Map(act.map(a => [a.t.id, a]));
     // un bloque puede ir el mismo día que el anterior del mismo paso; un paso nuevo, al día siguiente
@@ -275,7 +308,7 @@ export function buildPlan(st, todayIso) {
         if (it.lastTheory) {
           const n = unitsLeft.get(it.t.id) - 1; unitsLeft.set(it.t.id, n); entryMax.set(it.t.id, Math.max(entryMax.get(it.t.id) ?? d, d));
           const a = actBy.get(it.t.id);
-          if (a && n === 0) { a.due = Math.max(a.base ?? 0, entryMax.get(it.t.id) + 1); a.realDue = a.due; a.gap = 0; }
+          if (a && n === 0 && !a.enough) { a.due = Math.max(a.base ?? 0, entryMax.get(it.t.id) + 1); a.realDue = a.due; a.gap = 0; }
         }
         return it.min;
       };
@@ -298,17 +331,19 @@ export function buildPlan(st, todayIso) {
         const sd = sameDay.get(a.s.id) || new Set();
         // hasta que no hagas sus ejercicios, los repasos del tema son solo de teoría
         const tech = chooseTech(d >= a.exFrom ? a.sx : { ...a.sx, exercises: false }, a.hist, sd, a.override);
-        const m = sessMin(a.s, a.t, tech);
-        if (!(room == null ? fits(m) : m <= room && m <= hard()) || !canSub(a.s.id) || a.lastDay === d) return false;
+        const m = sessMin(a.s, a.t, tech, !a.ok);
+        if (!(room == null ? fits(m) : (a.ok ? m : m / 2) <= room && m <= hard()) || !canSub(a.s.id) || a.lastDay === d) return false;
         left -= m; sd.add(tech); sameDay.set(a.s.id, sd); subjects.add(a.s.id);
         push({ day: d, sid: a.s.id, tid: a.t.id, kind: 'sesion', tech, min: m, late: d === T && a.realDue != null && a.realDue < T, window: false });
         a.hist.push(tech); a.override = null; a.lastDay = d;
-        a.level = step(a.level, 3); a.gap = iv(a.s, a.level, a.t); a.due = d + a.gap;   // proyección: supone que te sale bien
+        a.level = step(a.level, 3); a.ok++;
+        const g = nextGap(a.s, a.t, { day: d, ok: a.ok, E: a.E, W: a.W }); a.gap = g || 0; a.due = g == null ? null : d + g;   // proyección: supone que te sale bien
         return true;
       };
       const valid = a => a.due != null && (a.W == null || d < a.W) && (a.E == null || d < a.E);
       // 1) hueco para repasos: hasta un tercio del día va a los que ya tocan, aunque queden esquemas o ejercicios
       //    por hacer; si no, los primeros temas se olvidarían mientras terminas los demás
+      //    (la primera vuelta de un tema puede pasarse un poco de ese tercio: es la que no conviene retrasar)
       let room = c * REVIEW_SHARE - (d === T ? doneRev : 0);
       const wait = act.filter(a => valid(a) && a.due <= d).sort((x, y) => (y.fail && y.lastDay == null ? 1 : 0) - (x.fail && x.lastDay == null ? 1 : 0) || x.level - y.level || x.due - y.due || (x.E ?? 1e9) - (y.E ?? 1e9) || x.t.pos - y.t.pos);
       // los repasos no ocupan todos los huecos de asignatura si hay fase fija esperando
@@ -364,7 +399,7 @@ export function buildPlan(st, todayIso) {
     if (!wd.length) { if (s.reviewDays > 0 && W >= T) warnings.push({ type: 'sin-repaso', sid: s.id, day: W }); continue; }
     const ts = topicsOf(s.id).map(t => {
       const a = actBy.get(t.id);
-      return { t, sx: hasEx(s, t) && !(a && a.exFrom === Infinity) ? s : { ...s, exercises: false }, level: a?.level ?? levelOf(t.log), hist: a ? a.hist.slice() : sortLog(t.log).map(x => x.tech).filter(Boolean), override: t.next || null };
+      return { t, sx: hasEx(s, t) && !(a && a.exFrom === Infinity) ? s : { ...s, exercises: false }, level: a?.level ?? levelOf(t.log), ok: a?.ok ?? vueltasDone(t.log), hist: a ? a.hist.slice() : sortLog(t.log).map(x => x.tech).filter(Boolean), override: t.next || null };
     }).sort((x, y) => x.level - y.level || impOf(y.t) - impOf(x.t) || x.t.pos - y.t.pos);
     const firstTech = s.format?.test && !s.format?.desarrollo ? 'cuestionario' : 'examen';
     const mock = s.past && !(st.mocks || []).some(m => m.sid === s.id && toDay(m.date) >= W - 7);
@@ -380,9 +415,9 @@ export function buildPlan(st, todayIso) {
       for (const x of round) {
         if (d === T && (x.t.log || []).some(l => l.date === fromDay(T))) continue;
         const tech = chooseTech(x.sx, x.hist, sd, x.override, practiceDay && x.sx.exercises ? 'practica' : 'teoria');
-        const m = sessMin(s, x.t, tech);
+        const m = sessMin(s, x.t, tech, !x.ok);
         if (m > left) continue;
-        left -= m; sd.add(tech); x.hist.push(tech); x.override = null;
+        left -= m; sd.add(tech); x.hist.push(tech); x.override = null; x.ok++;
         push({ day: d, sid: s.id, tid: x.t.id, kind: 'sesion', tech, min: m, late: false, window: true });
       }
     });
@@ -501,8 +536,7 @@ Mi documento:
 }
 
 /* ---- cuándo empezar ---- */
-/** Repasos espaciados por tema (fase variable) y días de repaso final según la nota objetivo (heurística). */
-export const reviewsFor = g => (g >= 10 ? 5 : g >= 8 ? 4 : g >= 7 ? 3 : 2);
+/** Días de repaso final según la nota objetivo (heurística). */
 export const reviewDaysFor = g => (g >= 10 ? 4 : g >= 8 ? 3 : 2);
 /**
  * Recomienda cuándo empezar como muy tarde y cuántos días dar a cada bloque de la fase fija,

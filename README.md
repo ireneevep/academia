@@ -18,8 +18,8 @@ Cada asignatura pasa por tres fases.
    - La técnica rota y nunca se repite dos veces seguidas en el mismo tema. Si puede, agrupa temas con la misma técnica el mismo día.
    - Puedes cambiar la técnica al hacer la tarea o elegirla para el próximo repaso de un tema.
    - Al terminar contestas **me lo sé**, **a medias** o **no me lo sé**:
-     - «me lo sé» aleja el siguiente repaso (1, 2, 4, 7, 12, 20 días…);
-     - «a medias» lo acerca;
+     - «me lo sé» cuenta como **vuelta**. Se buscan una primera sesión y 3 repasos espaciados; el hueco depende de lo que falte para el examen;
+     - «a medias» lo trae en 1-3 días;
      - «no me lo sé» lo trae al día siguiente.
 3. **Días de repaso** antes del examen.
    - Esos días solo se estudia esa asignatura.
@@ -48,10 +48,17 @@ Cada sesión tiene un botón **«Copiar prompt para Claude»** que pide pregunta
 
 ### Con honestidad
 
-- Lo que tiene buena evidencia es practicar recordando en vez de releer y repartir los repasos en el tiempo (Roediger y Karpicke 2006; Cepeda et al. 2006; Dunlosky et al. 2013).
-- Los intervalos concretos, la rotación de técnicas y la alternancia teoría/ejercicios son una **heurística**, no un modelo validado. Que variar de técnica sea mejor por sí mismo no está demostrado: aquí se hace sobre todo para no aburrirse y para parecerse al examen.
+- Lo que tiene buena evidencia es practicar recordando en vez de releer y repartir los repasos en el tiempo ([Karpicke y Roediger 2008](https://doi.org/10.1126/science.1152408); [Dunlosky et al. 2013](https://doi.org/10.1177/1529100612453266)).
+- El objetivo de vueltas viene de [Rawson y Dunlosky 2011](https://doi.org/10.1037/a0023956) y los huecos, de [Cepeda et al. 2008](https://doi.org/10.1111/j.1467-9280.2008.02209.x). Usan conceptos y datos sueltos, no temas enteros, así que no es un número universal.
+- El ajuste por nota e importancia, el reparto exacto de los huecos, la rotación de técnicas y la alternancia teoría/ejercicios son una **heurística**, no un modelo validado. Que variar de técnica sea mejor por sí mismo no está demostrado: aquí se hace sobre todo para no aburrirse y para parecerse al examen.
 - Los días lejanos del calendario suponen que cada repaso te sale bien. Si no, el tema vuelve antes.
 - El plan solo es tan bueno como tus respuestas: «me lo sé» debería significar que lo has dicho o escrito sin mirar.
+
+## Novedades de la 5.6
+
+- **Vueltas basadas en estudios**: por cada tema, una primera sesión (acertar cada idea 3 veces sin mirar; se le da un 50 % más de tiempo) y 3 repasos espaciados (acertarla una vez). Con un 10 o en un tema clave, una más; con un 7 o en un tema de poca importancia, una menos (mínimo 2).
+- **Solo cuenta recordar**: suma vuelta el día en que respondes «me lo sé». Releer no suma, y dos sesiones el mismo día cuentan como una.
+- **Huecos según el examen**: entre vueltas, un 20-40 % de los días que faltan si queda una semana, y un porcentaje menor si queda más.
 
 ## Novedades de la 5.5
 

@@ -4,7 +4,7 @@ import * as E from './engine.js';
 import * as S from './store.js';
 import * as C from './cards.js';
 
-const VERSION = '5.5.0';
+const VERSION = '5.6.0';
 let state, today, plan;
 const ui = { view: 'hoy', sid: null, stack: [], sheet: null, calMonth: null, calDay: null, calMode: 'plan', heatYear: null, animate: false, lastPhase: null, hday: null, reveal: null };
 
@@ -117,7 +117,7 @@ function doneToday(day = today) {
       const whole = u.done(k) === day && !u.prog(k).some(e => e.date !== day);
       out.push({ sid: t.sid, tid: t.id, kind: k, min: m, label: `${E.FIXED_INFO[k].emoji} ${E.FIXED_INFO[k].name}${whole ? '' : ` · ${fmtMin(m)}`}`, sub: u.sub?.name });
     }
-    for (const e of t.log) if (e.date === day) out.push({ sid: t.sid, tid: t.id, kind: 'sesion', min: E.sessMin(s, t, e.tech), label: `${E.TECHS[e.tech]?.emoji || '🔁'} ${E.TECHS[e.tech]?.name || 'Repaso'}`, res: e.res });
+    for (const e of t.log) if (e.date === day) out.push({ sid: t.sid, tid: t.id, kind: 'sesion', min: E.sessMin(s, t, e.tech, !E.vueltasDone(t.log, e.date)), label: `${E.TECHS[e.tech]?.emoji || '🔁'} ${E.TECHS[e.tech]?.name || 'Repaso'}`, res: e.res });
   }
   for (const m of state.mocks) if (m.date === day) out.push({ sid: m.sid, tid: null, kind: 'simulacro', min: subj(m.sid).mins.simulacro, label: '🎯 Simulacro', grade: m.grade });
   for (const x of state.extras) if (x.done === day) out.push({ sid: x.sid, tid: null, xid: x.id, kind: 'extra', min: x.min, label: `📌 ${x.title}` });
@@ -149,6 +149,12 @@ function extraSheet() {
 /** Guarda en la hoja lo escrito antes de volver a pintarla. */
 function syncExtra() { const x = ui.sheet; x.title = sheetVal('xtitle')?.value ?? x.title; const d = sheetVal('xdate')?.value; if (d) x.date = d < today ? today : d; }
 const studyLoad = iso => (plan.days.get(E.toDay(iso)) || []).reduce((a, k) => a + k.min, 0);
+/** Qué hacer en esta vuelta del tema. */
+function vueltaTip(s, t) {
+  const n = E.vueltasDone(t.log, today), R = E.vueltasOf(s, t);
+  return !n ? `<b>Vuelta 1 de ${R}</b> · recuerda cada idea clave sin mirar hasta acertarla <b>3 veces</b>, dejando otras ideas en medio`
+    : n < R ? `<b>Vuelta ${n + 1} de ${R}</b> · basta con acertar cada idea <b>una vez</b> sin mirar; repite solo las que falles` : `<b>Mantenimiento</b> · ya tienes tus ${R} vueltas: acierta cada idea una vez sin mirar`;
+}
 function groupRow(g, day) {
   const s = subj(g.sid);
   const names = g.tasks.map(k => (k.tid ? unitName(k.tid, k.sub, k.part, k.parts) : 'Examen de otro año'));
@@ -313,10 +319,10 @@ function groupSheet() {
     <p class="lbl">Al terminar cada tema, ¿cómo te ha ido?</p>
     <div class="list in">${ts.map(t => {
       const e = t.log.find(l => l.date === today);
-      return `<div class="row col"><b>${esc(t.name)}</b>${e ? `<div class="donel"><span>${E.RESULTS[e.res].emoji} ${E.RESULTS[e.res].name}${e.tech && e.tech !== tech ? ` · ${esc(E.TECHS[e.tech].name)}` : ''}</span><button class="btn small ghost" data-act="res-undo" data-id="${t.id}">Deshacer</button></div>`
+      return `<div class="row col"><b>${esc(t.name)}</b>${!e ? `<small class="vt">${vueltaTip(s, t)}</small>` : ''}${e ? `<div class="donel"><span>${E.RESULTS[e.res].emoji} ${E.RESULTS[e.res].name}${e.tech && e.tech !== tech ? ` · ${esc(E.TECHS[e.tech].name)}` : ''}</span><button class="btn small ghost" data-act="res-undo" data-id="${t.id}">Deshacer</button></div>`
         : `<div class="resb">${[3, 2, 1].map(r => `<button class="rb r${r}" data-act="res" data-id="${t.id}" data-r="${r}"><span>${E.RESULTS[r].emoji}</span>${E.RESULTS[r].name}</button>`).join('')}</div>`}</div>`;
     }).join('')}</div>
-    <p class="hint">«Me lo sé» espacia más el siguiente repaso; «no me lo sé» lo trae mañana. Sé sincera: el plan solo es tan bueno como esto.</p>
+    <p class="hint">Solo cuenta como vuelta si lo has recordado <b>sin mirar</b> («me lo sé»); releer no cuenta. «A medias» lo trae antes y «no me lo sé», mañana.</p>
     <div class="actions"><button class="btn sec wide" data-act="close">Cerrar</button></div>`;
 }
 
@@ -422,7 +428,7 @@ function viewSubject() {
   // examen
   html += `<h2 class="sh">Examen</h2><section class="card form">
     <label class="arow"><span><b>Fecha</b></span><input type="date" class="inp date" data-sf="exam" data-sid="${s.id}" value="${s.exam || ''}"></label>
-    ${stepper('target', s.target, '⭐ Nota objetivo', { sid: s.id, fmt: v => (v >= 10 ? '10' : String(v)), sub: s.target >= 10 ? 'Repasos más seguidos y los temas flojos dos veces al día en el repaso final' : s.target >= 9 ? 'Repasos algo más seguidos' : s.target >= 8 ? 'Repasos normales' : 'Repasos más espaciados: menos carga' })}
+    ${stepper('target', s.target, '⭐ Nota objetivo', { sid: s.id, fmt: v => (v >= 10 ? '10' : String(v)), sub: `1.ª sesión + ${E.reviewsFor(s.target) - 1} repasos espaciados por tema${s.target >= 9 ? '; los flojos, dos veces al día en el repaso final' : ''}` })}
     <p class="lbl in">Tipo de examen <small>puedes marcar varios</small></p><div class="chips">${Object.entries(E.FORMATS).map(([k, f]) => `<button class="chip${s.format[k] ? ' on' : ''}" data-act="s-fmt" data-sid="${s.id}" data-k="${k}">${f.emoji} ${f.name}</button>`).join('')}</div>
     ${stepper('reviewDays', s.reviewDays, '🎯 Días de repaso antes', { sid: s.id, fmt: v => (v ? days(v) : 'Ninguno'), sub: 'Solo esta asignatura esos días' })}
     ${sw('past', s.past, 'Tengo exámenes de otros años', s.id, 'Te pondré un simulacro el primer día de repaso')}</section>`;
@@ -451,18 +457,18 @@ function recCard(s) {
   const steps = Object.entries(r.fixed).map(([k, n]) => `${E.FIXED_INFO[k].emoji} ${n} día${n === 1 ? '' : 's'}`).join(' · ');
   const same = s.fixed.start === r.start && Object.entries(r.fixed).every(([k, n]) => s.fixed[k] === n) && s.reviewDays === r.reviewDays;
   const msg = !r.late ? `Para un <b>${s.target}</b>, con tus horas${r.perDay < 400 ? ` (≈ ${fmtMin(r.perDay)} al día para esta asignatura, compartiendo con las demás)` : ''}, empieza como tarde el <b>${dlong(r.latest)}</b>.`
-    : r.fit >= r.reviews ? `Vas justa: tendrías que haber empezado el <b>${dshort(r.latest)}</b>. Si empiezas hoy caben los ${r.reviews} repasos de cada tema, pero sin margen para días malos.`
-    : r.fit > 0 ? `Vas tarde para un <b>${s.target}</b>: empezando hoy caben unos <b>${r.fit} repasos</b> por tema de los ${r.reviews} ideales. Sube horas, quita días libres o acorta los bloques.`
+    : r.fit >= r.reviews ? `Vas justa: tendrías que haber empezado el <b>${dshort(r.latest)}</b>. Si empiezas hoy caben las ${r.reviews} vueltas de cada tema, pero sin margen para días malos.`
+    : r.fit > 0 ? `Vas tarde para un <b>${s.target}</b>: empezando hoy caben unas <b>${r.fit} vueltas</b> por tema de las ${r.reviews} que buscamos. Sube horas, quita días libres o acorta los bloques.`
     : `Con tus horas no da tiempo ni a la fase fija completa antes del examen. Sube horas, junta pasos (p. ej. lectura + esquema) o prioriza temas.`;
   return `<section class="card rec"><p class="ct">✨ Cuándo empezar</p><p>${msg}</p>
-    <ul class="tline"><li><span>Empezar</span><b>${dshort(r.start)}</b></li><li><span>Fase fija</span><b>${steps}</b></li><li><span>🔁 Repasos espaciados por tema</span><b>${r.late && r.fit < r.reviews ? `${r.fit} de ${r.reviews}` : r.reviews}</b></li><li><span>🎯 Días de repaso final</span><b>${r.reviewDays}</b></li></ul>
+    <ul class="tline"><li><span>Empezar</span><b>${dshort(r.start)}</b></li><li><span>Fase fija</span><b>${steps}</b></li><li><span>🔁 Vueltas por tema (1.ª + repasos)</span><b>${r.late && r.fit < r.reviews ? `${r.fit} de ${r.reviews}` : r.reviews}</b></li><li><span>🎯 Días de repaso final</span><b>${r.reviewDays}</b></li></ul>
     ${same ? '<p class="ok">✓ Es tu plan actual</p>' : `<button class="btn wide" data-act="rec-apply" data-sid="${s.id}">Aplicar a mi plan</button>`}
     <p class="hint">Cálculo aproximado con tus horas, tu ritmo y cuánto te lleva cada paso (+15 % de margen). Es una heurística, no una garantía.</p></section>`;
 }
 const promptChips = keys => `<div class="chips">${keys.map(k => `<button class="chip" data-act="pr" data-k="${k}">${E.PROMPTS[k].emoji} ${E.PROMPTS[k].name}</button>`).join('')}</div>`;
 function topicRow(s, t) {
   const steps = E.topicSteps(s, t).map(k => `<span class="st${t.done[k] ? ' on' : ''}" title="${E.FIXED_INFO[k].name}">${E.FIXED_INFO[k].emoji}</span>`).join('');
-  const extra = [E.impOf(t) === 3 ? '⭐ clave' : E.impOf(t) === 1 ? 'poca importancia' : '', t.subs.length ? `${t.subs.length} subapartados` : '', t.w !== 1 ? `tamaño ×${String(t.w).replace('.', ',')}` : ''].filter(Boolean).join(' · ');
+  const extra = [t.done.esquema || t.log.length ? `🔁 ${Math.min(E.vueltasDone(t.log), E.vueltasOf(s, t))}/${E.vueltasOf(s, t)}` : '', E.impOf(t) === 3 ? '⭐ clave' : E.impOf(t) === 1 ? 'poca importancia' : '', t.subs.length ? `${t.subs.length} subapartados` : '', t.w !== 1 ? `tamaño ×${String(t.w).replace('.', ',')}` : ''].filter(Boolean).join(' · ');
   const last = E.sortLog(t.log).pop();
   const next = nextTaskOf(t.id);
   return `<button class="row" data-act="topic" data-id="${t.id}"><span class="tl"><b>${esc(t.name)}</b><small>${next ? `${next.kind === 'sesion' ? E.TECHS[next.tech].name : E.FIXED_INFO[next.kind].name} ${rel(E.fromDay(next.day))}` : 'Nada previsto'}${last ? ` · último: ${E.RESULTS[last.res].emoji}` : ''}${extra ? ` · ${extra}` : ''}</small></span><span class="steps">${steps}</span>${chev}</button>`;
@@ -481,7 +487,7 @@ function topicSheet() {
     <p class="lbl">Fase fija</p><div class="list in">${E.topicSteps(s, t).map(k => { const n = t.subs.filter(x => x.done[k]).length; return `<div class="row"><span class="tl"><b>${E.FIXED_INFO[k].emoji} ${E.FIXED_INFO[k].name}</b><small>${t.done[k] ? `Hecho el ${dshort(t.done[k])}` : t.subs.length ? `${n} de ${t.subs.length} subapartados` : t.prog[k]?.length ? `${Math.round(t.prog[k].reduce((a, e) => a + e.f, 0) * 100)} % hecho (por bloques)` : 'Pendiente'}</small></span>${t.done[k] ? `<button class="btn small ghost" data-act="fix-undo" data-id="${t.id}" data-k="${k}">Deshacer</button>` : `<button class="btn small" data-act="fix-done" data-id="${t.id}" data-k="${k}">${t.subs.length ? 'Todo hecho' : 'Hecho'}</button>`}</div>`; }).join('')}</div>
     <p class="lbl">Importancia <small>cuánto cuenta en el examen</small></p>
     <div class="seg">${[1, 2, 3].map(v => `<button aria-pressed="${E.impOf(t) === v}" data-act="t-imp" data-id="${t.id}" data-v="${v}">${E.IMPORTANCE[v].emoji} ${E.IMPORTANCE[v].name}</button>`).join('')}</div>
-    <p class="hint first">${E.impOf(t) === 3 ? 'Tema clave: sus repasos vienen antes (intervalos ×0,7) y en los días de repaso final sale dos veces al día.' : E.impOf(t) === 1 ? 'Poca importancia: repasos más espaciados (×1,35) y en el repaso final, un día sí y otro no.' : 'Importancia normal.'}</p>
+    <p class="hint first">${E.impOf(t) === 3 ? 'Tema clave: una vuelta más, y en los días de repaso final sale dos veces al día.' : E.impOf(t) === 1 ? 'Poca importancia: una vuelta menos y en el repaso final, un día sí y otro no.' : 'Importancia normal.'}</p>
     <div class="card form in">${s.exercises ? `<label class="arow"><span><b>Tiene ejercicios</b><small>Si no, se salta el paso de ejercicios y sus repasos son solo de teoría</small></span><input type="checkbox" class="switch" data-tex="${t.id}"${E.hasEx(s, t) ? ' checked' : ''}></label>` : ''}
       <div class="arow"><span><b>Tamaño</b><small>${t.w > 1 ? 'Más largo que un tema normal: más tiempo en cada paso' : t.w < 1 ? 'Más corto que un tema normal' : 'Un tema normal'}</small></span><div class="stepper"><button data-act="t-w" data-id="${t.id}" data-v="-0.5" aria-label="Menos">−</button><b>×${String(t.w).replace('.', ',')}</b><button data-act="t-w" data-id="${t.id}" data-v="0.5" aria-label="Más">+</button></div></div></div>
     <p class="lbl">Subapartados <small>para partir un tema largo en trozos de un día</small></p>
@@ -490,6 +496,7 @@ function topicSheet() {
     <p class="lbl">Prompts para Claude <small>pega tus apuntes donde te indica</small></p>${promptChips(Object.keys(E.PROMPTS).filter(k => E.hasEx(s, t) || !['nuevos', 'rehacer'].includes(k)))}
     <p class="lbl">Próxima tarea</p><p class="nexttxt">${next ? `${next.kind === 'sesion' ? `${E.TECHS[next.tech].emoji} ${E.TECHS[next.tech].name}` : `${E.FIXED_INFO[next.kind].emoji} ${E.FIXED_INFO[next.kind].name}`} · <b>${rel(E.fromDay(next.day))}</b>` : 'Nada previsto'}</p>
     <p class="lbl">Técnica para el próximo repaso</p><div class="chips"><button class="chip${!t.next ? ' on' : ''}" data-act="t-next" data-id="${t.id}" data-k="">✨ Que elija la app</button>${opts.map(k => `<button class="chip${t.next === k ? ' on' : ''}" data-act="t-next" data-id="${t.id}" data-k="${k}">${E.TECHS[k].emoji} ${E.TECHS[k].name}</button>`).join('')}</div>
+    <p class="lbl">Vueltas <small>${E.vueltasDone(t.log)} de ${E.vueltasOf(s, t)} recordadas sin mirar</small></p><div class="vbar">${Array.from({ length: E.vueltasOf(s, t) }, (_, i) => `<i class="${i < E.vueltasDone(t.log) ? 'on' : ''}"></i>`).join('')}</div>
     <p class="lbl">Historial</p>${log.length ? `<div class="list in">${log.map(e => `<div class="row"><span class="tl"><b>${E.TECHS[e.tech]?.emoji || '🔁'} ${E.TECHS[e.tech]?.name || 'Repaso'}</b><small>${dshort(e.date)} · ${E.RESULTS[e.res].name}</small></span><span class="res">${E.RESULTS[e.res].emoji}</span><button class="icon-btn sm" data-act="log-del" data-id="${t.id}" data-date="${e.date}" data-tech="${e.tech || ''}" data-r="${e.res}" aria-label="Borrar">×</button></div>`).join('')}</div>` : '<p class="hint first">Aún no has repasado este tema.</p>'}
     <div class="actions"><button class="btn sec" data-act="t-up" data-id="${t.id}">↑ Subir</button><button class="btn sec" data-act="t-down" data-id="${t.id}">↓ Bajar</button><button class="btn ghost danger wide" data-act="t-del" data-id="${t.id}">Eliminar tema</button></div>`;
 }
@@ -638,7 +645,7 @@ function logSheet() {
   const min = x.min ?? logEstimate(x);
   h += `<p class="lbl">Tiempo</p><div class="arow"><span><b>${x.fromTimer ? 'Del cronómetro' : 'Cuánto estuviste'}</b><small>${x.fromTimer ? 'puedes corregirlo' : 'aprox.'}</small></span><div class="stepper"><button data-act="lg-min" data-v="-5" aria-label="Menos">−</button><b>${fmtMin(min)}</b><button data-act="lg-min" data-v="5" aria-label="Más">+</button></div></div>`;
   if (!x.fromTimer) { const y = E.fromDay(E.toDay(today) - 1); h += `<div class="chips"><button class="chip${x.date === today ? ' on' : ''}" data-act="lg-date" data-d="${today}">Hoy</button><button class="chip${x.date === y ? ' on' : ''}" data-act="lg-date" data-d="${y}">Ayer</button></div>`; }
-  if (x.what === 'sesion' && x.tids.length) h += `<p class="lbl">¿Cómo te fue?</p><div class="list in">${x.tids.map(id => `<div class="row col"><b>${esc(tName(id))}</b><div class="resb">${[3, 2, 1].map(r => `<button class="rb r${r}${x.res[id] === r ? ' on' : ''}" data-act="lg-res" data-id="${id}" data-r="${r}"><span>${E.RESULTS[r].emoji}</span>${E.RESULTS[r].name}</button>`).join('')}</div></div>`).join('')}</div>`;
+  if (x.what === 'sesion' && x.tids.length) h += `<p class="lbl">¿Cómo te fue? <small>solo si lo recordaste sin mirar; si has releído, apúntalo como «Lectura»</small></p><div class="list in">${x.tids.map(id => `<div class="row col"><b>${esc(tName(id))}</b><div class="resb">${[3, 2, 1].map(r => `<button class="rb r${r}${x.res[id] === r ? ' on' : ''}" data-act="lg-res" data-id="${id}" data-r="${r}"><span>${E.RESULTS[r].emoji}</span>${E.RESULTS[r].name}</button>`).join('')}</div></div>`).join('')}</div>`;
   if (['lectura', 'esquema', 'ejercicios'].includes(x.what) && x.tids.length) h += `<p class="hint">Se marcarán como hechos (${E.FIXED_INFO[x.what].name.toLowerCase()}) y el plan dejará de pedírtelos.</p>`;
   h += `<div class="actions"><button class="btn sec" data-act="close">${x.fromTimer ? 'Luego' : 'Cancelar'}</button><button class="btn" data-act="lg-save">Guardar</button></div>`;
   return h;
@@ -789,10 +796,11 @@ function viewSettings() {
       <p class="hint">En el mapa de horas solo cuentan los minutos de concentración, no los descansos.</p></section>
     <h2 class="sh">Cómo decide el plan</h2><section class="card prose">
       <p><b>Fase fija.</b> Lectura de todos los temas en los días que digas, luego los esquemas y, si hay, los ejercicios. Un tema no pasa al siguiente paso hasta haber hecho el anterior. Si te retrasas, lo pendiente se recoloca en los días que quedan del bloque.</p>
-      <p><b>Fase variable.</b> Desde el día siguiente a terminar el esquema de un tema, ese tema vuelve con sesiones de recuperación activa, aunque sigas con los esquemas o ejercicios de otros. Hasta un tercio de cada día se reserva para esos repasos. Los de ejercicios empiezan cuando hayas hecho los de ese tema. La técnica rota (nunca la misma dos veces seguidas) y, si puede, agrupa temas con la misma técnica. Con «me lo sé» el siguiente repaso se aleja (1, 2, 4, 7, 12, 20 días…); con «a medias» se acerca; con «no me lo sé», vuelve mañana.</p>
-      <p><b>Nota objetivo y tipo de examen.</b> Con un 10 los intervalos se acortan (×0,7) y los temas flojos salen dos veces al día en el repaso final; con un 7, se alargan (×1,15). El tipo de examen inclina la elección de técnica (test → cuestionarios, desarrollo → preguntas de examen…).</p>
+      <p><b>Fase variable.</b> Desde el día siguiente a terminar el esquema de un tema, ese tema vuelve con sesiones de recuperación activa, aunque sigas con los esquemas o ejercicios de otros. Hasta un tercio de cada día se reserva para esos repasos. Los de ejercicios empiezan cuando hayas hecho los de ese tema. La técnica rota (nunca la misma dos veces seguidas) y, si puede, agrupa temas con la misma técnica.</p>
+      <p><b>Vueltas.</b> Cada tema busca una primera sesión (acertar cada idea 3 veces) y 3 repasos espaciados (acertarla una vez). Solo cuentan los días en que lo recuerdas sin mirar; leer o repetir el mismo día no suma. El hueco hasta la siguiente depende de lo que falte para el examen: un 20-40 % de ese plazo si queda una semana y un porcentaje menor si queda más. Si completas tus vueltas y aún falta mucho, sale un repaso de mantenimiento. Con «a medias» el tema vuelve en 1-3 días; con «no me lo sé», mañana. Sin fecha de examen, los huecos van creciendo.</p>
+      <p><b>Nota objetivo y tipo de examen.</b> Con un 10 o en un tema clave se busca una vuelta más; con un 7 o en un tema de poca importancia, una menos. Desde el 9, los temas flojos salen dos veces al día en el repaso final. El tipo de examen inclina la elección de técnica (test → cuestionarios, desarrollo → preguntas de examen…).</p>
       <p><b>Días de repaso.</b> Antes de cada examen, solo esa asignatura: cada día pasan todos los temas, primero los flojos, hasta llenar tus horas. Si tienes exámenes de otros años, el primer día hay simulacro.</p>
-      <p class="mut">Lo que tiene buena evidencia es practicar recordando en vez de releer y repartir los repasos en el tiempo (Roediger y Karpicke 2006; Cepeda et al. 2006; Dunlosky et al. 2013). Los intervalos concretos y la rotación de técnicas son una heurística mía, no algo validado. Y el plan depende de tu sinceridad al responder.</p></section>
+      <p class="mut">Lo que tiene buena evidencia es practicar recordando en vez de releer y repartir los repasos en el tiempo (<a href="https://doi.org/10.1126/science.1152408" target="_blank" rel="noopener">Karpicke y Roediger 2008</a>; <a href="https://doi.org/10.1177/1529100612453266" target="_blank" rel="noopener">Dunlosky et al. 2013</a>). Las 3 + 3 vueltas vienen de <a href="https://doi.org/10.1037/a0023956" target="_blank" rel="noopener">Rawson y Dunlosky 2011</a> y los huecos, de <a href="https://doi.org/10.1111/j.1467-9280.2008.02209.x" target="_blank" rel="noopener">Cepeda et al. 2008</a>. No es un número universal: esos estudios usan conceptos y datos sueltos, no temas enteros. El ajuste por nota e importancia, el reparto exacto y la rotación de técnicas son una heurística mía. Y el plan depende de tu sinceridad al responder.</p></section>
     <h2 class="sh">Copia de seguridad</h2><section class="card list">
       <button class="row" data-act="export"><span class="tl"><b>Exportar mis datos</b><small>Un archivo .json que puedes guardar en Archivos</small></span>${chev}</button>
       <label class="row"><span class="tl"><b>Importar una copia</b><small>Sustituye los datos actuales</small></span><input type="file" accept=".json,application/json" data-file="import" hidden>${chev}</label>
