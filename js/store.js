@@ -3,6 +3,7 @@
    tus sesiones con su resultado) y simulacros. El plan no se guarda: se recalcula siempre. */
 import * as E from './engine.js';
 import * as C from './cards.js';
+import * as O from './own.js';
 
 const DB = 'academia', STORE = 'kv', KEY = 'state', LS = 'academia-state', BACKUP = 'academia-v4-copia';
 export const SCHEMA = 10;
@@ -40,6 +41,7 @@ export function emptyState() {
     feel: {},      // día → -1 (muy pesado) | 0 (bien) | 1 (me sobró)
     asked: null,   // último día en que se preguntó por la carga
     extras: [],    // { id, title, date, min, sid, done }: tareas concretas de un día (un trabajo, un recado…)
+    own: null,     // «Mi calendario»: { text, from, to, items } (own.js); manda sobre el plan automático en sus días
     night: null,   // { date: día del calendario, keep: true = de madrugada sigo con el día de ayer }
     cards: C.emptyCards() // cromos: { owned: {id: {n, date}}, days: {iso: true}, hours, last }
   };
@@ -141,6 +143,7 @@ export function migrate(data, today = todayISO()) {
     s.topics = (data.topics || []).filter(t => t && ids.has(t.sid)).map(normTopic);
     s.mocks = (data.mocks || []).filter(m => m && ids.has(m.sid) && iso(m.date)).map(m => ({ sid: m.sid, date: m.date, grade: Number.isFinite(Number(m.grade)) && m.grade !== null ? Number(m.grade) : null }));
     s.extras = (data.extras || []).filter(x => x && iso(x.date)).map(x => normExtra(ids.has(x.sid) ? x : { ...x, sid: null }));
+    s.own = O.normOwn(data.own, s.topics, s.subjects);
     s.cards = C.normCards(data.cards);
     // al estrenar los cromos solo cuentan las horas a partir de ahora (nada de 20 cromos de golpe)
     if (!data.cards) s.cards.hours = Math.floor(s.time.reduce((a, x) => a + x.min, 0) / 300);
@@ -190,6 +193,43 @@ export function deleteSubject(s, id) {
   s.mocks = s.mocks.filter(m => m.sid !== id);
   for (const x of s.extras) if (x.sid === id) x.sid = null;
 }
+/* ---------------------------------------------------- mi calendario */
+/** Qué pasaría al usar ese texto: { errors, subjects: [{ name, sj, addTopics, examDiff }], items, from, to, free }. No cambia nada. */
+export function checkOwn(s, text) {
+  const p = O.parsePlan(text), used = new Set();
+  const subjects = p.subjects.filter(x => p.items.some(i => sameKey(i.key, x.key))).map(x => {
+    const sj = O.matchSubject(s.subjects, x), ts = sj ? topicsOf(s, sj.id) : [];
+    if (sj && used.has(sj.id)) p.errors.push(`Dos nombres apuntan a «${sj.name}»`); if (sj) used.add(sj.id);
+    const need = [...new Set(p.items.filter(i => sameKey(i.key, x.key)).flatMap(i => i.nums))].sort((a, b) => a - b), top = Math.max(x.topics, 0, ...need);
+    let missing = [];
+    if (!ts.length) missing = Array.from({ length: top }, (_, i) => i + 1);
+    else missing = need.filter(n => !O.topicN(ts, n));
+    return { ...x, sj, missing, examDiff: sj?.exam && x.exam && sj.exam !== x.exam ? sj.exam : null };
+  });
+  const dates = [...p.items.map(i => i.date), ...p.free].sort(), exams = subjects.map(x => x.exam).filter(Boolean);
+  return { ...p, subjects, from: dates[0] || null, to: [...dates, ...exams].sort().pop() || null };
+}
+const sameKey = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+/** Pone en marcha tu calendario: crea lo que falte (asignaturas y temas) sin tocar lo que ya tienes. */
+export function useOwn(s, text, today) {
+  const c = checkOwn(s, text); if (c.errors.length) return null;
+  const byKey = new Map();
+  for (const x of c.subjects) {
+    const sj = x.sj || addSubject(s, { name: x.name, exam: x.exam, exercises: x.exercises }, today);
+    if (x.missing.length) addTopics(s, sj.id, x.missing.map(n => `Tema ${n}`));
+    const patch = {};
+    if (!sj.exam && x.exam) patch.exam = x.exam;
+    if (!sj.exercises && (x.exercises || c.items.some(i => sameKey(i.key, x.key) && (i.kind === 'ejercicios' || i.cat === 'practica')))) patch.exercises = true;
+    if (Object.keys(patch).length) updateSubject(s, sj.id, patch, today);
+    byKey.set(x.key.trim().toLowerCase(), sj.id);
+  }
+  const items = c.items.map(({ key, nums, ...i }) => { const sid = byKey.get(key.trim().toLowerCase()), ts = topicsOf(s, sid); return { ...i, sid, tids: nums.map(n => O.topicN(ts, n)?.id).filter(Boolean) }; });
+  s.own = O.normOwn({ text, from: c.from, to: c.to, items }, s.topics, s.subjects);
+  for (const d of c.free) if (d >= today) setDay(s, d, 0);
+  return s.own;
+}
+export function dropOwn(s) { s.own = null; }
+
 /* tareas concretas de un día: le quitan ese tiempo al estudio y el plan se recoloca */
 export const extraOf = (s, id) => s.extras.find(x => x.id === id) || null;
 /** Crea la tarea o, si `x.id` ya existe, la cambia. */

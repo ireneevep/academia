@@ -37,7 +37,7 @@ export const TECHS = {
   cuestionario: { name: 'Cuestionario', emoji: '❓', cat: 'teoria', how: 'Responde preguntas cortas o tipo test sin mirar los apuntes y corrige después. Si no tienes, pídeselas a Claude.' },
   examen: { name: 'Preguntas de examen', emoji: '📝', cat: 'teoria', how: 'Responde por escrito preguntas como las del examen (de otros años o inventadas), con el tiempo controlado, y corrige con los apuntes.' },
   flashcards: { name: 'Flashcards', emoji: '🃏', cat: 'teoria', how: 'Pasa las tarjetas del tema intentando responder antes de girarlas. Las que falles, sepáralas y repítelas al final.' },
-  rehacer: { name: 'Repasar ejercicios', emoji: '🔁', cat: 'practica', how: 'Rehaz ejercicios que ya hiciste, sin mirar la solución hasta terminar. Fíjate en el planteamiento, no solo en el resultado.' },
+  rehacer: { name: 'Repasar ejercicios', emoji: '🔁', cat: 'practica', how: 'No hace falta repetir el boletín entero: elige los más importantes y los que fallaste, y rehazlos sin mirar la solución hasta terminar. También puedes probar uno nuevo sin ayuda. Fíjate en el planteamiento, no solo en el resultado.' },
   nuevos: { name: 'Ejercicios nuevos', emoji: '🧮', cat: 'practica', how: 'Resuelve ejercicios que no hayas visto (del boletín, de otros años o inventados por Claude) para comprobar que sabes aplicarlo.' }
 };
 export const THEORY = ['recitar', 'cuestionario', 'examen', 'flashcards'];
@@ -434,8 +434,8 @@ export function buildPlan(st, todayIso) {
 export function groupTasks(list) {
   const g = new Map();
   for (const k of list) {
-    const key = `${k.sid}|${k.kind}|${k.tech || ''}`;
-    if (!g.has(key)) g.set(key, { key, sid: k.sid, kind: k.kind, tech: k.tech, tasks: [], min: 0, late: false, window: false });
+    const key = `${k.sid}|${k.kind}|${k.tech || ''}${k.slot ? `|${k.slot}` : ''}`;
+    if (!g.has(key)) g.set(key, { key, sid: k.sid, kind: k.kind, tech: k.tech, tasks: [], min: 0, late: false, window: false, slot: k.slot || null });
     const x = g.get(key); x.tasks.push(k); x.min += k.min; x.late = x.late || k.late; x.window = x.window || !!k.window;
   }
   return [...g.values()];

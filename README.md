@@ -54,6 +54,13 @@ Cada sesión tiene un botón **«Copiar prompt para Claude»** que pide pregunta
 - Los días lejanos del calendario suponen que cada repaso te sale bien. Si no, el tema vuelve antes.
 - El plan solo es tan bueno como tus respuestas: «me lo sé» debería significar que lo has dicho o escrito sin mirar.
 
+## Novedades de la 5.7
+
+- **Mi calendario** (Calendario → Mi calendario): pega un plan hecho por ti y la app lo respeta día a día, en vez del automático, entre su primer y su último día. Antes de usarlo te enseña a qué asignaturas corresponde y qué añadiría.
+  - Una fecha por línea (`2026-12-28`, o `2027-01-01 libre`) y debajo las tareas: `Biotec: esquema 5`, `boletín 6 (1/2)`, `repaso 1-4`, `repaso ejercicios 1-3 (25 min)`, `repaso 3 flojos`, `simulacro`. Se puede añadir `, mañana` o `, tarde`. Los minutos son por tema.
+  - Si un esquema o un boletín se queda sin hacer, pasa a hoy. Un repaso saltado no se arrastra.
+- **Repasar ejercicios** ya no significa rehacer el boletín entero: elige los importantes, los fallados o alguno nuevo.
+
 ## Novedades de la 5.6
 
 - **Vueltas basadas en estudios**: por cada tema, una primera sesión (acertar cada idea 3 veces sin mirar; se le da un 50 % más de tiempo) y 3 repasos espaciados (acertarla una vez). Con un 10 o en un tema clave, una más; con un 7 o en un tema de poca importancia, una menos (mínimo 2).
@@ -130,6 +137,7 @@ npm run serve     # http://localhost:8000
 | Archivo | Qué contiene |
 |---|---|
 | `js/engine.js` | Motor del plan: fase fija, fase variable, días de repaso, técnicas y prompts |
+| `js/own.js` | «Mi calendario»: lee tu plan y lo pone por encima del automático |
 | `js/store.js` | Datos: IndexedDB con copia en localStorage, migración desde la v4, acciones |
 | `js/app.js` | Interfaz |
 | `sw.js` | Funcionamiento sin conexión. Cambia `VERSION` en cada despliegue. |

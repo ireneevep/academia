@@ -3,8 +3,9 @@
 import * as E from './engine.js';
 import * as S from './store.js';
 import * as C from './cards.js';
+import * as O from './own.js';
 
-const VERSION = '5.6.0';
+const VERSION = '5.7.0';
 let state, today, plan;
 const ui = { view: 'hoy', sid: null, stack: [], sheet: null, calMonth: null, calDay: null, calMode: 'plan', heatYear: null, animate: false, lastPhase: null, hday: null, reveal: null };
 
@@ -85,7 +86,7 @@ function showReveal() { if (!ui.reveal?.length) return; ui.sheet = { kind: 'reve
 /* ------------------------------------------------------------ render */
 const TABS = ['hoy', 'calendario', 'asignaturas', 'ajustes'];
 function render() {
-  plan = E.buildPlan(state, today);
+  plan = O.buildPlan(state, today);
   const v = ui.view;
   const html = v === 'hoy' ? viewHoy() : v === 'calendario' ? viewCal() : v === 'asignaturas' ? viewSubjects() : v === 'asignatura' ? viewSubject() : v === 'cromos' ? viewAlbum() : viewSettings();
   main.innerHTML = html;
@@ -158,7 +159,7 @@ function vueltaTip(s, t) {
 function groupRow(g, day) {
   const s = subj(g.sid);
   const names = g.tasks.map(k => (k.tid ? unitName(k.tid, k.sub, k.part, k.parts) : 'Examen de otro año'));
-  const tag = g.late ? '<span class="tag bad">atrasada</span>' : g.window ? '<span class="tag">repaso final</span>' : '';
+  const tag = g.slot && !g.late ? `<span class="tag">${g.slot}</span>` : g.late ? '<span class="tag bad">atrasada</span>' : g.window ? '<span class="tag">repaso final</span>' : '';
   return `<button class="trow" data-act="group" data-day="${day}" data-key="${esc(g.key)}" style="--c:${esc(s.color)}">
     <span class="temo" aria-hidden="true">${taskEmoji(g)}</span>
     <span class="tl"><b>${esc(taskName(g))}${g.tasks.length > 1 ? ` <small>× ${g.tasks.length}</small>` : ''}</b><small>${esc(names.join(' · '))}</small></span>
@@ -197,6 +198,7 @@ function viewHoy() {
   let html = head;
   if (exams.length) html += `<div class="chips exams">${exams.map(s => `<button class="echip" data-act="subj" data-id="${s.id}" style="--c:${esc(s.color)}">${dot(s.color)}${esc(s.name)} <b>${s.exam === today ? 'hoy' : rel(s.exam)}</b></button>`).join('')}</div>`;
   if (today !== S.todayISO()) html += `<div class="note calm night">🌙 De madrugada: sigues en el día del ${DAYS[E.weekday(T)]} hasta que te acuestes. <button class="btn small tint" data-act="night" data-k="0">Empezar el ${DAYS[E.weekday(T + 1)]}</button></div>`;
+  if (O.ownOn(state, today)) html += `<p class="hint first">📌 Hoy manda <b>tu calendario</b> (hasta el ${dshort(state.own.to)}).</p>`;
   const r = plan.reserved.get(T);
   if (r) html += `<div class="banner" style="--c:${esc(subj(r).color)}"><b>Día de repaso de ${esc(subj(r).name)}</b><span>Hoy solo esta asignatura: todos sus temas, empezando por los que llevas peor.</span></div>`;
   const studied = S.minutesByDay(state, Date.now(), today).get(today) || 0;
@@ -213,7 +215,7 @@ function viewHoy() {
   }
   if (!xs.length) html += extrasCard(T);
   const over = plan.warnings.filter(w => w.type === 'sobrecarga' && w.day <= T + 7);
-  if (over.length) html += `<div class="note warn">⚠️ ${over.length === 1 ? 'Un día' : `${over.length} días`} de esta semana tiene${over.length === 1 ? '' : 'n'} más tareas que tiempo (${over.map(w => `${dshort(E.fromDay(w.day))}: ${fmtMin(w.load)} de ${fmtMin(w.cap)}`).join(', ')}). Lo de la fase fija no se mueve solo: dale más días al bloque o más horas a esos días.</div>`;
+  if (over.length) html += `<div class="note warn">⚠️ ${over.length === 1 ? 'Un día' : `${over.length} días`} de esta semana tiene${over.length === 1 ? '' : 'n'} más tareas que tiempo (${over.map(w => `${dshort(E.fromDay(w.day))}: ${fmtMin(w.load)} de ${fmtMin(w.cap)}`).join(', ')}). ${plan.own ? 'Es tu calendario, así que no lo muevo yo: cambia algo de día en Calendario → Mi calendario o ajusta cuánto te lleva cada cosa.' : 'Lo de la fase fija no se mueve solo: dale más días al bloque o más horas a esos días.'}</div>`;
   const slip = plan.warnings.filter(w => w.type === 'bloque-largo').map(w => subj(w.sid).name);
   if (slip.length) html += `<div class="note warn">⚠️ La fase fija de ${esc(slip.join(', '))} no cabe en sus días con tus horas${plan.maxS ? ` y el máximo de ${plan.maxS} asignaturas al día` : ''}: se alarga un poco. Puedes darle más días al bloque o subir el máximo en Ajustes.</div>`;
   if (done.length) html += `<h2 class="sh">Hecho hoy</h2><section class="card list">${done.map(doneRow).join('')}</section>`;
@@ -281,7 +283,7 @@ function cardSheet() { const c = C.cardOf(ui.sheet.id), o = state.cards.owned[c.
 function openGroup(day, key) {
   const g = E.groupTasks(plan.days.get(Number(day)) || []).find(x => x.key === key);
   if (!g) return;
-  ui.sheet = { kind: 'group', day: Number(day), sid: g.sid, type: g.kind, tech: g.tech, tids: [...new Set(g.tasks.map(k => k.tid).filter(Boolean))], units: g.tasks.filter(k => k.tid).map(k => ({ tid: k.tid, sub: k.sub || null, part: k.part || 1, parts: k.parts || 1, min: k.min })), mock: g.kind === 'simulacro', grade: '' };
+  ui.sheet = { kind: 'group', day: Number(day), sid: g.sid, type: g.kind, tech: g.tech, own: !!g.tasks[0].own, tids: [...new Set(g.tasks.map(k => k.tid).filter(Boolean))], units: g.tasks.filter(k => k.tid).map(k => ({ tid: k.tid, sub: k.sub || null, part: k.part || 1, parts: k.parts || 1, min: k.min })), mock: g.kind === 'simulacro', grade: '' };
   renderSheet();
 }
 function groupSheet() {
@@ -309,8 +311,9 @@ function groupSheet() {
       <div class="actions"><button class="btn sec wide" data-act="close">Cerrar</button></div>`;
   }
   const tech = x.tech, info = E.TECHS[tech];
-  const opts = [...s.techs, ...(s.exercises ? E.PRACTICE : [])];
-  const pending = ts.filter(t => !t.log.some(e => e.date === today));
+  // en tu calendario, teoría y ejercicios van aparte: se cambia de técnica dentro de lo mismo
+  const opts = [...s.techs, ...(s.exercises ? E.PRACTICE : [])].filter(k => !x.own || E.catOf(k) === E.catOf(tech));
+  const pending = ts.filter(t => !t.log.some(O.isEntry(state, today, tech)));
   return `<h2>${info.emoji} ${info.name}</h2><p class="sub">${esc(s.name)} · ${when}</p>
     <div class="tip">${esc(info.how)}</div>
     <p class="lbl">¿Prefieres otra técnica?</p>
@@ -318,7 +321,7 @@ function groupSheet() {
     <div class="row-btns">${pending.length ? `<button class="btn tint small" data-act="prompt">📋 Prompt para Claude</button>` : ''}${state.timer ? '' : `<button class="btn tint small" data-act="g-timer">⏱ Cronometrar</button>`}</div>
     <p class="lbl">Al terminar cada tema, ¿cómo te ha ido?</p>
     <div class="list in">${ts.map(t => {
-      const e = t.log.find(l => l.date === today);
+      const e = t.log.find(O.isEntry(state, today, tech));
       return `<div class="row col"><b>${esc(t.name)}</b>${!e ? `<small class="vt">${vueltaTip(s, t)}</small>` : ''}${e ? `<div class="donel"><span>${E.RESULTS[e.res].emoji} ${E.RESULTS[e.res].name}${e.tech && e.tech !== tech ? ` · ${esc(E.TECHS[e.tech].name)}` : ''}</span><button class="btn small ghost" data-act="res-undo" data-id="${t.id}">Deshacer</button></div>`
         : `<div class="resb">${[3, 2, 1].map(r => `<button class="rb r${r}" data-act="res" data-id="${t.id}" data-r="${r}"><span>${E.RESULTS[r].emoji}</span>${E.RESULTS[r].name}</button>`).join('')}</div>`}</div>`;
     }).join('')}</div>
@@ -369,7 +372,9 @@ function viewCal() {
     if (l.length) html += bySubject(E.groupTasks(l), sd);
     else if (!ex && !extrasDay(sd).length) html += `<p class="hint">${cap ? 'Nada previsto.' : 'Día libre.'}</p>`;
   }
-  html += `<p class="hint">Los días lejanos suponen que cada repaso te sale bien; si no, ese tema vuelve antes y el plan se reajusta solo.</p>`;
+  const ow = state.own, live = ow && today <= ow.to;
+  html += `<h2 class="sh">Mi calendario</h2><section class="card list"><button class="row" data-act="own-open"><span class="tl"><b>📌 ${live ? 'Sigues tu propio plan' : 'Usar mi propio plan'}</b><small>${live ? `Del ${dshort(ow.from)} al ${dshort(ow.to)} · toca para cambiarlo` : 'Pega un calendario hecho por ti y la app lo respeta día a día'}</small></span>${chev}</button></section>`;
+  html += `<p class="hint">${plan.own ? 'En los días de tu calendario la app no cambia nada: solo pasa a hoy los esquemas y boletines que se queden sin hacer.' : 'Los días lejanos suponen que cada repaso te sale bien; si no, ese tema vuelve antes y el plan se reajusta solo.'}</p>`;
   return html;
 }
 
@@ -408,7 +413,8 @@ function viewSubject() {
   if (ses.length) { const a = Math.min(...ses), z = inf.W != null ? inf.W - 1 : null; if (z == null || z >= a) lines.push(`<li><span>🔁 Repasos espaciados</span><b>${z == null ? `desde ${dshort(E.fromDay(a))}` : range(a, z)}</b></li>`); }
   if (inf.W != null && s.reviewDays) lines.push(`<li><span>🎯 Días de repaso</span><b>${range(inf.W, inf.E - 1)}</b></li>`);
   if (s.exam) lines.push(`<li><span>📝 Examen</span><b>${dshort(s.exam)}</b></li>`);
-  if (!inf.over && ts.length) html += `<section class="card"><p class="ct">Tu plan</p><ul class="tline">${lines.join('')}</ul>${plan.warnings.some(w => w.type === 'fija-tarde' && w.sid === s.id) ? '<p class="note warn">⚠️ La fase fija acaba dentro de los días de repaso o después. Dale menos días a los bloques o empieza antes.</p>' : ''}</section>`;
+  if (plan.own && !inf.over) html += `<section class="card"><p class="ct">Tu plan</p><p class="hint first">📌 Sigues tu calendario del ${dshort(plan.own.from)} al ${dshort(plan.own.to)}. La fase fija y los días de repaso de abajo no cambian esos días.</p></section>`;
+  else if (!inf.over && ts.length) html += `<section class="card"><p class="ct">Tu plan</p><ul class="tline">${lines.join('')}</ul>${plan.warnings.some(w => w.type === 'fija-tarde' && w.sid === s.id) ? '<p class="note warn">⚠️ La fase fija acaba dentro de los días de repaso o después. Dale menos días a los bloques o empieza antes.</p>' : ''}</section>`;
   if (!ts.length) html += `<section class="card empty"><span class="big">📝</span><b>Añade los temas</b><p>Pega el índice (un tema por línea) y la app hace el resto.</p><button class="btn" data-act="topics-add">Añadir temas</button></section>`;
   // fase fija
   const perDay = k => { const n = ts.filter(t => E.topicSteps(s, t).includes(k)).length; return n ? Math.ceil(n / s.fixed[k]) : 0; };
@@ -522,10 +528,26 @@ function addTopicsSheet() {
     <p class="lbl">O créalos numerados</p><div class="arow"><span><b>Tema 1 … Tema</b></span><input class="inp num" inputmode="numeric" data-sheet="n" placeholder="10"></div>
     <div class="actions"><button class="btn sec" data-act="close">Cancelar</button><button class="btn" data-act="topics-save">Añadir</button></div>`;
 }
+/* ---- mi calendario ---- */
+const OWN_HELP = `Biotec = Biotecnología Vegetal; examen 2027-01-12; 7 temas; ejercicios
+2026-12-28
+Biotec: repaso ejercicios 1-3 (25 min)
+Biotec: boletín 4`;
+function ownSheet() {
+  const x = ui.sheet, c = x.check;
+  let h = `<h2>📌 Mi calendario</h2><p class="sub">Entre su primer y su último día, la app sigue este plan en vez del automático.</p>
+    <label class="field"><span>Una fecha por línea y debajo sus tareas</span><textarea class="inp" rows="${c && !c.errors.length ? 5 : 11}" data-sheet="own" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${esc(OWN_HELP)}">${esc(x.text)}</textarea></label>`;
+  if (c?.errors.length) h += `<div class="note warn">⚠️ ${c.errors.slice(0, 6).map(esc).join('<br>')}${c.errors.length > 6 ? `<br>y ${c.errors.length - 6} más` : ''}</div>`;
+  else if (c) h += `<p class="lbl">Así quedaría</p><div class="list in">${c.subjects.map(v => { const n = c.items.filter(i => i.key.toLowerCase() === v.key.toLowerCase()).length, ms = v.missing;
+    return `<div class="row"><span class="tl"><b>${v.sj ? `${dot(v.sj.color)} ${esc(v.sj.name)}` : `＋ ${esc(v.name)}`}</b><small>${v.sj ? '' : 'asignatura nueva · '}${n} tareas${ms.length ? ` · añade ${ms.length === 1 ? `el tema ${ms[0]}` : `${ms.length} temas`}` : ''}${v.examDiff ? ` · <span class="bad">en la app el examen es el ${dshort(v.examDiff)}</span>` : ''}</small></span></div>`; }).join('')}</div>
+    <p class="hint">${c.items.length} tareas del ${dshort(c.from)} al ${dshort(c.to)}. Lo que ya tienes hecho en la app se conserva.</p>`;
+  h += `<div class="actions"><button class="btn sec" data-act="close">Cancelar</button>${c && !c.errors.length ? '<button class="btn" data-act="own-use">Usar este plan</button>' : '<button class="btn" data-act="own-check">Comprobar</button>'}${state.own ? '<button class="btn ghost danger wide" data-act="own-drop">Volver al plan automático</button>' : ''}</div>`;
+  return h;
+}
 function renderSheet() {
   const k = ui.sheet?.kind;
   const html = k === 'group' ? groupSheet() : k === 'topic' ? topicSheet() : k === 'subj-new' ? newSubjectSheet() : k === 'subj-edit' ? editSubjectSheet() : k === 'topics-add' ? addTopicsSheet()
-    : k === 'extra' ? extraSheet() : k === 'night' ? nightSheet() : k === 'log' ? logSheet() : k === 'timer' ? timerSheet() : k === 'feel' ? feelSheet() : k === 'reveal' ? revealSheet() : k === 'cardinfo' ? cardSheet() : '';
+    : k === 'own' ? ownSheet() : k === 'extra' ? extraSheet() : k === 'night' ? nightSheet() : k === 'log' ? logSheet() : k === 'timer' ? timerSheet() : k === 'feel' ? feelSheet() : k === 'reveal' ? revealSheet() : k === 'cardinfo' ? cardSheet() : '';
   openSheet(html);
 }
 let sheetKind = null, sheetTimer = null;
@@ -894,16 +916,16 @@ function onClick(e) {
     }
     case 'g-tech': {
       ui.sheet.tech = el.dataset.k;
-      for (const tid of ui.sheet.tids) { const t = S.topicOf(state, tid); if (t && !t.log.some(l => l.date === today)) S.setNext(state, tid, el.dataset.k); }
+      for (const tid of ui.sheet.tids) { const t = S.topicOf(state, tid); if (t && !t.log.some(O.isEntry(state, today, el.dataset.k))) S.setNext(state, tid, el.dataset.k); }
       return commit();
     }
     case 'prompt': {
-      const s = subj(ui.sheet.sid), ts = ui.sheet.tids.map(x => S.topicOf(state, x)).filter(t => t && !t.log.some(l => l.date === today));
+      const s = subj(ui.sheet.sid), ts = ui.sheet.tids.map(x => S.topicOf(state, x)).filter(t => t && !t.log.some(O.isEntry(state, today, ui.sheet.tech)));
       copy(E.claudePrompt(s, ts, ui.sheet.tech)).then(ok => toast(ok ? 'Copiado: pégalo en Claude' : 'No se pudo copiar'));
       return;
     }
     case 'res': S.logSession(state, id, ui.sheet.tech, Number(el.dataset.r), today); return commit(resultMsg(id, Number(el.dataset.r)));
-    case 'res-undo': { const t = S.topicOf(state, id); const i = t.log.findIndex(l => l.date === today); if (i >= 0) S.undoSession(state, id, i); return commit('Deshecho'); }
+    case 'res-undo': { const t = S.topicOf(state, id); const i = t.log.findIndex(O.isEntry(state, today, ui.sheet.tech)); if (i >= 0) S.undoSession(state, id, i); return commit('Deshecho'); }
     case 'mock-done': { const g = String(sheetVal('grade')?.value || '').replace(',', '.'); S.addMock(state, ui.sheet.sid, today, g === '' ? null : Number(g)); closeSheet(); return commit('Simulacro hecho 💪'); }
     case 't-next': S.setNext(state, id, el.dataset.k || null); return commit();
     case 'log-del': { const t = S.topicOf(state, id); const i = t.log.findIndex(l => l.date === el.dataset.date && String(l.res) === el.dataset.r && (l.tech || '') === el.dataset.tech); if (i >= 0) S.undoSession(state, id, i); return commit('Borrado'); }
@@ -925,12 +947,21 @@ function onClick(e) {
     case 'extra-save': {
       syncExtra(); const x = ui.sheet;
       if (!x.title.trim()) { sheetVal('xtitle')?.focus(); return toast('Ponle un nombre'); }
-      const before = studyLoad(x.date); S.saveExtra(state, x); plan = E.buildPlan(state, today); const after = studyLoad(x.date);
+      const before = studyLoad(x.date); S.saveExtra(state, x); plan = O.buildPlan(state, today); const after = studyLoad(x.date);
       closeSheet(); return commit(!x.done && after < before ? `Plan reajustado: ${rel(x.date)}, el estudio pasa de ${fmtMin(before)} a ${fmtMin(after)}` : 'Guardada: cabe sin mover nada');
     }
     case 'extra-done': S.setExtraDone(state, id, today); return commit('Tarea hecha ✓');
     case 'extra-undo': S.setExtraDone(state, ui.sheet.id, null); closeSheet(); return commit('Deshecho');
     case 'extra-del': if (!confirm('¿Eliminar esta tarea?')) return; S.deleteExtra(state, ui.sheet.id); closeSheet(); return commit('Tarea eliminada: el plan recupera ese tiempo');
+    case 'own-open': ui.sheet = { kind: 'own', text: state.own?.text || '', check: null }; return renderSheet();
+    case 'own-check': ui.sheet.text = sheetVal('own').value; ui.sheet.check = S.checkOwn(state, ui.sheet.text); return renderSheet();
+    case 'own-use': {
+      const v = sheetVal('own').value;
+      if (v !== ui.sheet.text) { ui.sheet.text = v; ui.sheet.check = S.checkOwn(state, v); return renderSheet(); } // cambiaste algo: se comprueba otra vez
+      if (!S.useOwn(state, v, today)) return toast('Revisa el texto');
+      closeSheet(); return commit('Tu calendario ya manda 📌');
+    }
+    case 'own-drop': if (!confirm('¿Quitar tu calendario y volver al plan automático? Lo que has hecho se conserva.')) return; S.dropOwn(state); closeSheet(); return commit('Vuelves al plan automático');
     case 'lg-mode': ui.sheet.mode = el.dataset.k; return renderSheet();
     case 'lg-tmode': ui.sheet.tmode = el.dataset.k; return renderSheet();
     case 'lg-sid': if (ui.sheet.sid !== id) Object.assign(ui.sheet, { sid: id, tids: [], res: {}, tech: null, min: ui.sheet.fromTimer ? ui.sheet.min : null }); return renderSheet();
@@ -961,7 +992,7 @@ function onClick(e) {
     }
     case 'g-timer': {
       const x = ui.sheet;
-      const tids = x.tids.filter(t => { const tp = S.topicOf(state, t); return tp && (x.type === 'sesion' ? !tp.log.some(l => l.date === today) : !tp.done[x.type]); });
+      const tids = x.tids.filter(t => { const tp = S.topicOf(state, t); return tp && (x.type === 'sesion' ? !tp.log.some(O.isEntry(state, today, x.tech)) : !tp.done[x.type]); });
       const ctx = x.mock ? { what: 'otra', note: 'Simulacro de examen', tids: [] } : { what: x.type, tech: x.tech, tids };
       S.startTimer(state, { mode: 'crono', sid: x.sid, ctx }, Date.now());
       ui.sheet = { kind: 'timer' }; return commit('Cronómetro en marcha');
@@ -1002,7 +1033,7 @@ function onClick(e) {
   }
 }
 function resultMsg(tid, r) {
-  plan = E.buildPlan(state, today);
+  plan = O.buildPlan(state, today);
   const n = nextTaskOf(tid, 'sesion');
   const when = n ? rel(E.fromDay(n.day)) : null;
   const w = when ? `: próximo repaso ${when}` : '';
